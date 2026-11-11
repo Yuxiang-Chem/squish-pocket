@@ -1,6 +1,6 @@
 // Area-normalized nozzle-exit shape. +X is the rounded leading end; the narrow
 // -X end trails the launch. These are membrane particles and constraints.
-import {MIN_SHOT_SPEED,SHOT_SPEED_RANGE} from './controls.js?v=6';
+import {MIN_SHOT_SPEED,SHOT_SPEED_RANGE} from './controls.js?v=115';
 export function ejectionShape(count,radius,stretch=1,taper=0){
   const points=Array.from({length:count},(_,k)=>{
     const a=k/count*Math.PI*2,f=Math.cos(a);

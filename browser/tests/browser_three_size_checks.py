@@ -1,4 +1,4 @@
-"""Three Combine bodies and preparation grow 30%, including a one-time old-save upgrade."""
+"""Three Combine bodies and preparation grow 20%, including a one-time old-save upgrade."""
 from playwright.sync_api import sync_playwright,expect
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs
@@ -26,13 +26,13 @@ with sync_playwright() as p:
    }return sizes;
   }''')
   page.add_init_script('if(new URL(location.href).searchParams.has("sizefixture")&&!sessionStorage.getItem("sizefixtureSeeded")){for(const [k,v] of Object.entries('+json.dumps(comparison['fixtures'])+'))localStorage.setItem(k,v);sessionStorage.setItem("sizefixtureSeeded","1");}')
-  assert math.isclose(comparison['three']['body']/comparison['two']['body'],1.3)
-  assert all(math.isclose(a/b,1.3) for a,b in zip(comparison['three']['ready'],comparison['two']['ready']))
+  assert math.isclose(comparison['three']['body']/comparison['two']['body'],1.2)
+  assert all(math.isclose(a/b,1.2) for a,b in zip(comparison['three']['ready'],comparison['two']['ready']))
   for mode,score in [('two','4'),('three','9')]:
    page.goto(base+'/?merge='+mode+'&sizefixture=1',wait_until='domcontentloaded');page.locator('#mode-classic').click();page.locator('[data-bottle=classic]').click();page.locator('#classic-play').click();expect(page.locator('#score')).to_have_text(score)
    key='squish-pocket-v1'+(':three' if mode=='three' else '')
    saved=page.evaluate('(k)=>JSON.parse(localStorage.getItem(k)).engine',key)
-   scale=1.3 if mode=='three' else 1
+   scale=1.2 if mode=='three' else 1
    assert saved['blobScale']==scale and saved['shots']==1
    assert math.isclose(saved['blobs'][0]['renderRadius'],19.5*scale)
    page.locator('#canvas').press('Space');page.wait_for_timeout(250)
@@ -47,4 +47,4 @@ with sync_playwright() as p:
    assert again['blobScale']==scale and again['shots']==2 and again['score']==int(score)
    assert all(math.isclose(b['renderRadius'],19.5*1.2**b['level']*scale) for b in again['blobs'])
   assert not errors,errors
-  print(json.dumps({'browser':name,'threeSizeMultiplier':1.3,'readyAndBottleBodies':True,'twoSizePreserved':True,'legacySaveUpgradeOnce':True,'shotsAndScoresPreserved':True,'phoneWidths':True,'errors':errors}),flush=True);browser.close()
+  print(json.dumps({'browser':name,'threeSizeMultiplier':1.2,'readyAndBottleBodies':True,'twoSizePreserved':True,'legacySaveUpgradeOnce':True,'shotsAndScoresPreserved':True,'phoneWidths':True,'errors':errors}),flush=True);browser.close()

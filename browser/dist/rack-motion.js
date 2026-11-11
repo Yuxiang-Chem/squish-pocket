@@ -1,12 +1,15 @@
-import {ruleFor} from './merge-rules.js?v=61';
-import {bottleFor} from './bottles.js?v=61';
-import {prepare,measure,membrane,overlap,contact,separateBodies} from './softbody.js?v=61';
-import {materialFor,normalizePhysics} from './physics-settings.js?v=29';
-import {HOLE,clusterLayout,trayRadius,preparationWalls,returnTarget} from './preparation.js?v=61';
-import {eject} from './ejection.js?v=29';
-import {outlinesTouch,renderedOutline} from './preparation-contact.js?v=29';
-import {MAX_LEVEL} from './engine.js?v=61';
-import {insertedOrder} from './preparation-gesture.js?v=29';
+import {rotorBody} from './lab-physics.js?v=122';
+import {readyCanMerge} from './rack.js?v=115';
+import {rotorRadius} from './lab-rotors.js?v=122';
+import {ruleFor} from './merge-rules.js?v=115';
+import {bottleFor} from './bottles.js?v=115';
+import {prepare,measure,membrane,overlap,contact,separateBodies} from './softbody.js?v=115';
+import {materialFor,normalizePhysics} from './physics-settings.js?v=115';
+import {HOLE,clusterLayout,trayRadius,preparationWalls,returnTarget} from './preparation.js?v=122';
+import {eject} from './ejection.js?v=115';
+import {outlinesTouch,renderedOutline} from './preparation-contact.js?v=115';
+import {MAX_LEVEL} from './engine.js?v=115';
+import {insertedOrder} from './preparation-gesture.js?v=115';
 export {trayRadius};
 export const RACK_Y=HOLE.y;
 const copy=items=>items.map(item=>({...item}));
@@ -15,9 +18,14 @@ const STEP=1/120,MERGE_GROWTH=.5;
 export function mergePopScale(seconds){return 1-.35*Math.cos(26.2*seconds)*Math.exp(-7.06*seconds);}
 // Starts wide along the merge axis (two bodies fusing), then jiggles flat.
 const wobbleFor=seconds=>.14*Math.cos(30*seconds)*Math.exp(-7.5*seconds);
+function rigidRotor(body){
+  const vx=body.vx??0,vy=body.vy??0;
+  body.nodes=rotorBody({...body,angle:0}).nodes;
+  for(const p of body.nodes){p.px=p.x-vx*STEP;p.py=p.y-vy*STEP;}
+}
 function bodyFor(item,x,y,vx=0,blobSize=150,physics={stiffness:10,viscosity:0}){
-  const body={preparation:true,age:0,restAspect:{x:1.4,y:1/1.4},id:item.id,level:item.level,x,y,vx,vy:0,shape:Array(24).fill(0),spring:Array(24).fill(0),renderRadius:trayRadius(item.level,blobSize)};
-  if(vx)eject(body,body.renderRadius,physics);else prepare(body,body.renderRadius,STEP);measure(body,STEP);return body;
+  const body={preparation:true,age:0,restAspect:item.kind==='rotor'?{x:1,y:.28}:{x:1.4,y:1/1.4},id:item.id,level:item.level,kind:item.kind,power:item.power,x,y,vx,vy:0,shape:Array(24).fill(0),spring:Array(24).fill(0),renderRadius:item.kind==='rotor'?rotorRadius(item.power??1):trayRadius(item.level,blobSize)};
+  if(vx)eject(body,body.renderRadius,physics);else prepare(body,body.renderRadius,STEP);measure(body,STEP);if(item.kind==='rotor'){rigidRotor(body);measure(body,STEP);}return body;
 }
 function moveBody(body,x,y){
   const dx=x-body.x,dy=y-body.y;
@@ -39,7 +47,7 @@ export class RackMotion{
     this.physics.blobSize*=ruleFor(mergeMode).blobScale;this.material=materialFor(this.physics);
     if(previous!==this.physics.blobSize){
     for(const item of this.visual.values()){
-      const body=item.body,newRadius=trayRadius(item.level,this.physics.blobSize),ratio=newRadius/body.renderRadius;body.renderRadius=newRadius;
+      const body=item.body,newRadius=item.kind==='rotor'?rotorRadius(item.power??1):trayRadius(item.level,this.physics.blobSize),ratio=newRadius/body.renderRadius;body.renderRadius=newRadius;
       for(const p of body.nodes){const vx=p.x-p.px,vy=p.y-p.py;p.x=body.x+(p.x-body.x)*ratio;p.y=body.y+(p.y-body.y)*ratio;p.px=p.x-vx;p.py=p.y-vy;}
       measure(body,STEP);
     }
@@ -75,7 +83,7 @@ export class RackMotion{
   }
   queueDragContact(a,b){
     if(this.held?.merge===false&&(a.id===this.held.id||b.id===this.held.id))return;
-    if((!this.activeDrags.has(a.id)&&!this.activeDrags.has(b.id))||a.level!==b.level||a.level>=MAX_LEVEL)return;
+    if((!this.activeDrags.has(a.id)&&!this.activeDrags.has(b.id))||!readyCanMerge(a,b,MAX_LEVEL))return;
     if(!this.contactEvents.some(p=>(p.a===a.id&&p.b===b.id)||(p.a===b.id&&p.b===a.id)))this.contactEvents.push({a:a.id,b:b.id});
   }
   takeContacts(){const contacts=this.contactEvents;this.contactEvents=[];return contacts;}
@@ -98,6 +106,7 @@ export class RackMotion{
   }
   charge(id,home,power,dx=0){
     const item=this.visual.get(id);if(!item)return;
+    if(item.kind==='rotor'){this.hold(id,home.x,home.y+power*10,undefined,false);return;}
     const b=item.body,stretch=1+power*.55,ratio=stretch/(b.chargeStretch??1);
     for(const p of b.nodes){const vx=p.x-p.px,vy=p.y-p.py;p.x=b.x+(p.x-b.x)/ratio;p.y=b.y+(p.y-b.y)*ratio;p.px=p.x-vx;p.py=p.y-vy;}
     b.chargeStretch=stretch;b.restAspect={x:1.4/stretch,y:stretch/1.4};measure(b,STEP);
@@ -140,7 +149,7 @@ export class RackMotion{
     const target=new Map(clusterLayout(event.after,this.physics.blobSize,this.vessel).map(item=>[item.id,item]));
     if(event.kind==='arrive'&&!this.visual.has(event.id)){
       const fromLeft=event.side==='left';
-      this.visual.set(event.id,this.record({id:event.id,level:event.level},fromLeft?-32:392,RACK_Y,fromLeft?1080:-1080));
+      this.visual.set(event.id,this.record(target.get(event.id)??{id:event.id,level:event.level},fromLeft?-32:392,RACK_Y,fromLeft?1080:-1080));
     }
     if(event.kind==='merge'){
       const result=target.get(event.id);
@@ -176,7 +185,7 @@ export class RackMotion{
     }
     for(let iteration=0;iteration<4;iteration++){
       for(const item of active){
-        membrane(item.body,item.body.renderRadius,this.material);
+        if(item.kind==='rotor'){measure(item.body,dt);rigidRotor(item.body);}else membrane(item.body,item.body.renderRadius,this.material);
         this.bounds(item.body,event?.kind==='arrive'&&item.id===event.id&&s.hitAt===null);
         measure(item.body,dt);
       }

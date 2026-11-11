@@ -1,11 +1,13 @@
 import {ruleFor,validValue} from '../browser/dist/merge-rules.js';
+import {isReservedName,safePlayerName,RESERVED_NAME_MESSAGE} from '../browser/dist/name-policy.js';
 export const ROOM_TTL=6*60*60*1000,RECONNECT_GRACE=30000;
-export const validBottle=id=>['classic','lab-flask','classic-water','lab-flask-water','separating-funnel','conical-flask','separating-funnel-water','conical-flask-water'].includes(id);
+export const validBottle=id=>['classic','lab-flask','classic-water','lab-flask-water','separating-funnel','conical-flask','separating-funnel-water','conical-flask-water','cat-paw-cup'].includes(id);
 export const roomError=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
 export function playerName(name,fallback){
   if(typeof name!=='string')return fallback;
   name=name.trim();if(!name)return fallback;
   if(name.length>24||/[\u0000-\u001f\u007f]/.test(name))roomError('Use a name of 1–24 characters.');
+  if(isReservedName(name))roomError(RESERVED_NAME_MESSAGE);
   return name;
 }
 const player=(name,tokenHash,mergeMode='two')=>({name,tokenHash,connected:false,disconnectedAt:null,status:'waiting',score:0,shots:0,highestTile:ruleFor(mergeMode).start,blobs:[],paused:false});
@@ -82,5 +84,5 @@ export function leaveRoom(room,slot){
 }
 export function publicRoom(room,slot){
   const {players,...view}=room;
-  return {...view,you:slot,players:players.map(({tokenHash,...p})=>p)};
+  return {...view,you:slot,players:players.map(({tokenHash,...p},i)=>({...p,name:safePlayerName(p.name,`Player ${i+1}`)}))};
 }

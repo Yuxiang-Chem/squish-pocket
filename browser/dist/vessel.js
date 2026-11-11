@@ -58,8 +58,21 @@ export function createVessel({outline,mouthEdges,floor,fillLine,joinY,version=1}
   const neckPockets=entryGaps.map(gap=>{
     const segments=walls.filter(e=>Math.min(e.a.x,e.b.x)>gap.left&&Math.max(e.a.x,e.b.x)<gap.right&&Math.max(e.a.y,e.b.y)<joinY);
     const tip=segments.flatMap(e=>[e.a,e.b]).reduce((a,b)=>a.y>b.y?a:b);
-    return {tip,left:gap.left,right:gap.right};
+    return {tip,left:gap.left,right:gap.right,segments};
   });
+  function pocketSide(p,pocket){
+    if(p.y>=pocket.tip.y)return Math.sign(p.x-pocket.tip.x);
+    // The curved walls can extend past the tip's x coordinate. Use the
+    // actual glass gap at this height to distinguish neighboring necks.
+    const hits=[];
+    for(const e of pocket.segments)if(p.y>=e.minY&&p.y<=e.maxY&&Math.abs(e.dy)>eps)
+      hits.push({x:e.a.x+e.dx*(p.y-e.a.y)/e.dy,side:Math.sign(e.nx)});
+    if(!hits.length)return Math.sign(p.x-pocket.tip.x);
+    if(hits.length===1)return hits[0].side;
+    const left=Math.min(...hits.map(h=>h.x)),right=Math.max(...hits.map(h=>h.x));
+    return Math.sign(p.x-(left+right)/2);
+  }
+  const spansPocket=(a,b,pocket)=>pocketSide(a,pocket)*pocketSide(b,pocket)<0;
   function polygon(x,y,nodes=outline){
     let inside=false;
     if(nodes===outline){
@@ -198,11 +211,15 @@ export function createVessel({outline,mouthEdges,floor,fillLine,joinY,version=1}
     if(minY>=joinY)return;
     // Resolve saddle-straddling edges and curved neck chords locally so blobs
     // above the fill line never translate downward into neighbors underneath.
-    for(const {tip} of neckPockets){
+    for(const pocket of neckPockets){
+      const {tip}=pocket;
       const clearY=tip.y+.2;
       for(let i=0;i<nodes.length;i++){
         const a=nodes[i],b=nodes[(i+1)%nodes.length];
-        if(!a.bottleSide||!b.bottleSide||(a.x<tip.x)===(b.x<tip.x))continue;
+        // A chord wholly within one neck may also span the saddle's x.
+        // Move it only when it actually cuts the glass; otherwise this pushes
+        // valid center-neck blobs into the pile on every solver pass.
+        if(!a.bottleSide||!b.bottleSide||(a.x<tip.x)===(b.x<tip.x)||!crossesBoundary(a,b)||!spansPocket(a,b,pocket))continue;
         const u=(tip.x-a.x)/(b.x-a.x),yAtTip=a.y+(b.y-a.y)*u;
         if(yAtTip<clearY){
           const deficit=clearY-yAtTip,denom=(1-u)**2+u**2;
@@ -215,7 +232,8 @@ export function createVessel({outline,mouthEdges,floor,fillLine,joinY,version=1}
       }
     }
     projectChords(nodes,allowExterior);
-    for(const {tip,left,right} of neckPockets){
+    for(const pocket of neckPockets){
+      const {tip,left,right}=pocket;
       const clearY=tip.y+.2;
       let stillBridging=allInside&&polygon(tip.x,tip.y,nodes);
       for(let i=0;i<nodes.length&&!stillBridging;i++){
@@ -289,13 +307,21 @@ export function createVessel({outline,mouthEdges,floor,fillLine,joinY,version=1}
         for(const e of nearbyEdges(origin,p)){
           const denominator=cross(sx,sy,e.dx,e.dy);if(Math.abs(denominator)<eps)continue;
           const ax=e.a.x-origin.x,ay=e.a.y-origin.y,t=cross(ax,ay,e.dx,e.dy)/denominator,u=cross(ax,ay,sx,sy)/denominator;
-          if(t>eps&&t<=1&&u>=0&&u<=1)hits.push({...e,t,x:origin.x+sx*t,y:origin.y+sy*t});
+          // A particle can rest exactly on an open mouth before leaving it.
+          // Include that zero-time crossing so it is not projected to a
+          // neighboring neck wall as though it had escaped through glass.
+          if((t>eps||(e.mouth&&t>=-eps))&&t<=1&&u>=0&&u<=1)hits.push({...e,t,x:origin.x+sx*t,y:origin.y+sy*t});
         }
       }
       hits.sort((a,b)=>a.t-b.t);let hit=null;
       for(const e of hits){
         const entering=sx*e.nx+sy*e.ny>0;
-        if(e.mouth){if(!pinned)side=entering;continue;}
+        if(e.mouth){
+          // At the end of a step, use the same boundary convention as contains;
+          // the next sweep handles departure from the mouth at t=0.
+          if(!pinned)side=e.t>=1-eps?contains(p.x,p.y):entering;
+          continue;
+        }
         if(entering!==side){hit=e;break;}
       }
       p.bottleSide=side;

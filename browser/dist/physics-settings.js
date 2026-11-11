@@ -1,9 +1,13 @@
 export const DEFAULT_PHYSICS=Object.freeze({stiffness:10,viscosity:0,blobSize:150});
+export function defaultPhysicsFor(bottleId='classic'){
+  const bottle=typeof bottleId==='string'?bottleId.replace(/-water$/,''):'';
+  return {...DEFAULT_PHYSICS,blobSize:bottle==='cat-paw-cup'?115:bottle==='lab-flask'?120:bottle==='conical-flask'?115:bottle==='separating-funnel'?100:150};
+}
 export function normalizePhysics(settings){
   const result={};
   for(const key of ['stiffness','viscosity','blobSize']){
     const value=settings?.[key];
-    const min=key==='blobSize'?40:0,max=key==='blobSize'?150:100;
+    const min=key==='blobSize'?40:0,max=key==='blobSize'?200:100;
     result[key]=Number.isFinite(value)?Math.max(min,Math.min(max,value)):DEFAULT_PHYSICS[key];
   }
   return result;
@@ -32,4 +36,15 @@ export function upgradePhysicsDefaults(settings,version){
 // normalizePhysics/setPhysics still support the engine's simulation checks.
 export function playerPhysics(){
   return {...DEFAULT_PHYSICS};
+}
+
+export const VESSEL_DEFAULTS_VERSION=4;
+export function upgradeVesselDefaults(settings,bottleId,version){
+  const physics=normalizePhysics(settings),base=String(bottleId).replace(/-water$/,'');
+  const defaults=defaultPhysicsFor(bottleId),oldVesselSize=['conical-flask','separating-funnel'].includes(base)&&physics.blobSize===100,oldBlanketSize=physics.blobSize===150&&defaults.blobSize!==150;
+  const legacyDefaults=(version??0)<2&&(oldVesselSize||oldBlanketSize);
+  const funnelRollback=(version??0)<3&&base==='separating-funnel'&&physics.blobSize===115;
+  const pawGrowth=(version??0)<4&&base==='cat-paw-cup'&&physics.blobSize===100;
+  if((legacyDefaults||funnelRollback||pawGrowth)&&physics.stiffness===10&&physics.viscosity===0)return defaults;
+  return physics;
 }

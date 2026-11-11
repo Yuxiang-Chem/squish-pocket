@@ -1,4 +1,4 @@
-import {clampAngle} from './controls.js?v=6';
+import {clampAngle} from './controls.js?v=115';
 // The dead zone sits below the charge threshold so the guide appears as soon
 // as a pull starts charging. Diagonal pulls toward the bottle still charge.
 export const PULL_THRESHOLD=8,PULL_DEAD_ZONE=4,FULL_PULL=180,AIM_PULL=24;

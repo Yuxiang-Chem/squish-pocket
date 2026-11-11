@@ -15,7 +15,7 @@ function shot(id,power){
   return {e,deepest,droplets,ripples};
 }
 test('Four water vessels retain the existing bottle shapes and separate identities',()=>{
-  assert.equal(Object.keys(BOTTLES).length,8);
+  assert.equal(Object.keys(BOTTLES).length,9);
   for(const base of ['classic','lab-flask','separating-funnel','conical-flask']){
     const wet=BOTTLES[base+'-water'];assert.ok(isBottleId(wet.id));assert.equal(wet.baseBottleId,base);
     assert.equal(wet.bottleOutline,BOTTLES[base].bottleOutline);assert.equal(wet.bottleWalls,BOTTLES[base].bottleWalls);

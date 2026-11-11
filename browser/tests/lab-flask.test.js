@@ -107,3 +107,22 @@ test('Legacy saves restore to the original bottle; each explicit bottle restores
   assert.equal(Engine.restore(legacy).bottleId,'classic');
   legacy.bottleId='unknown';assert.equal(Engine.restore(legacy),null);
 });
+
+test('Particles landing exactly on any open rim can depart on the following step',()=>{
+  for(const bottleId of ['lab-flask','lab-flask-water','conical-flask','separating-funnel']){
+    const vessel=BOTTLES[bottleId];
+    for(const m of vessel.mouths){
+      const x=(m.a.x+m.b.x)/2,y=(m.a.y+m.b.y)/2;
+      const p={x:x+m.nx*2,y:y+m.ny*2,px:x+m.nx*2,py:y+m.ny*2,bottleSide:true};
+      const body={x:p.x,y:p.y,nodes:[p],inBottle:true,hasEntered:true};
+      vessel.bottleWalls(body);
+      for(const distance of [0,-.25]){
+        const target={x:x+m.nx*distance,y:y+m.ny*distance};
+        p.x=target.x;p.y=target.y;p.px=p.x;p.py=p.y;body.x=p.x;body.y=p.y;
+        vessel.bottleWalls(body);
+        assert.ok(Math.hypot(p.x-target.x,p.y-target.y)<1e-8,`${bottleId} opening must not project a departing particle onto its wall`);
+      }
+      assert.equal(p.bottleSide,false);
+    }
+  }
+});

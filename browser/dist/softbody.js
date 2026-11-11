@@ -1,7 +1,7 @@
 // Deformable, area-preserving particle membranes. Contacts act on the actual
 // outline, so a blob can flatten on the floor and squeeze between its neighbors.
-import {DEFAULT_MATERIAL} from './physics-settings.js?v=29';
-import {ejectionShape,ejectionPhase} from './ejection.js?v=29';
+import {DEFAULT_MATERIAL} from './physics-settings.js?v=115';
+import {ejectionShape,ejectionPhase} from './ejection.js?v=115';
 export const COUNT=24;
 // Softer effective mass growth lets large jelly bodies respond to small hits.
 export const inverseMass=(radius,preparation=false)=>1/Math.max(1,radius)**(preparation?2:1.6);
@@ -21,10 +21,18 @@ export function measure(b,dt){
   b.x=x/COUNT;b.y=y/COUNT;b.vx=vx/(COUNT*dt);b.vy=vy/(COUNT*dt);
   b.bounds={minX,minY,maxX,maxY};
 }
+function immersion(p,water){
+  if(!p.bottleSide)return 0;
+  const surface=water.levelAt?water.levelAt(p.x):water.level;
+  return Math.max(0,Math.min(1,(p.y-surface+3)/6));
+}
 export function integrate(b,dt,material=DEFAULT_MATERIAL,water=null){
-  const retention=Math.exp(-material.drag*dt);
+  const retention=Math.exp(-material.drag*dt),fluid=b.spilled?null:water;
+  // A sampled pool lifts the blob through its center. Applying lift to each
+  // submerged point directly lets the uneven surface drive a perpetual roll.
+  const averageWet=fluid?.uniformLift?b.nodes.reduce((sum,p)=>sum+immersion(p,fluid),0)/b.nodes.length:null;
   for(const p of b.nodes){
-    const wet=water&&p.bottleSide&&!b.spilled?Math.max(0,Math.min(1,(p.y-water.level+3)/6)):0;
+    const wet=averageWet??(fluid?immersion(p,fluid):0);
     const fluidDrag=Math.exp(-(water?.drag??0)*wet*dt);
     const dx=Math.max(-9,Math.min(9,(p.x-p.px)*retention*fluidDrag));
     const dy=Math.max(-9,Math.min(9,(p.y-p.py)*retention*fluidDrag));

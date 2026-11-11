@@ -1,14 +1,26 @@
 import {ruleFor,validValue} from '../browser/dist/merge-rules.js';
+import {safePlayerName} from '../browser/dist/name-policy.js';
+import {playerCodes} from './player-codes.js';
 import {roomsAPI} from './rooms-api.js';
-import {FLASK_RECORD_EPOCH,THREE_RECORD_EPOCH} from '../browser/dist/record-epoch.js';
+import {FLASK_RECORD_EPOCH,THREE_RECORD_EPOCH,achievementEpochFor,WATER_CONICAL_RECORD_EPOCH,waterConicalResetActive} from '../browser/dist/record-epoch.js';
+import {MILESTONE_BATCH_SIZE,validMilestoneRun,validMilestoneCount} from '../browser/dist/milestone-totals.js';
+import {labAchievementsAPI} from './lab-achievements.js';
 const RECIPIENT = 'chem.xjtlu@gmail.com';
 const RECORD = 'SELECT players.* FROM players JOIN world_record ON world_record.player_id = players.id WHERE world_record.slot = 1';
-const BOTTLE_IDS = ['classic', 'lab-flask', 'classic-water', 'lab-flask-water', 'separating-funnel', 'conical-flask', 'separating-funnel-water', 'conical-flask-water'];
-const BOTTLE_NAMES = {all: 'All bottles', classic: 'Original bottle', 'lab-flask': 'Three-neck flask', 'classic-water': 'Original bottle · water', 'lab-flask-water': 'Three-neck flask · water', 'separating-funnel': 'Separating funnel', 'conical-flask': 'Conical flask', 'separating-funnel-water': 'Separating funnel · water', 'conical-flask-water': 'Conical flask · water'};
+const BOTTLE_IDS = ['classic', 'lab-flask', 'classic-water', 'lab-flask-water', 'separating-funnel', 'conical-flask', 'separating-funnel-water', 'conical-flask-water', 'cat-paw-cup'];
+const BOTTLE_NAMES = {all: 'All bottles', classic: 'Original bottle', 'lab-flask': 'Three-neck flask', 'classic-water': 'Original bottle · water', 'lab-flask-water': 'Three-neck flask · water', 'separating-funnel': 'Separating funnel', 'conical-flask': 'Conical flask', 'separating-funnel-water': 'Separating funnel · water', 'conical-flask-water': 'Conical flask · water', 'cat-paw-cup': 'Cat paw cup'};
 const validScoreFor = (score,rule) => Number.isSafeInteger(score) && score >= 0 && score <= 1000000000 && score % (rule.count===3?3:4) === 0;
 const validTileFor=(tile,rule)=>validValue(tile,rule.id);
 function scopedRecords(db){
   return {prepare(sql){return db.prepare(sql.replace(/\b(players|world_record|bottle_scores|bottle_records|record_messages|bottle_messages|flask_current_scores)\b/g,name=>'three_v'+THREE_RECORD_EPOCH+'_'+name));},batch(statements){return db.batch(statements);}};
+}
+// Read the fresh official water-conical season through a union view. Legacy
+// Workers can only write the old table; those scores cannot refill this board.
+function waterConicalRecords(db){
+  return {prepare(sql){return db.prepare(/^\s*SELECT\b/i.test(sql)?sql.replace(/\bbottle_scores\b/g,'current_water_conical_bottle_scores'):sql);},batch(statements){return db.batch(statements);}};
+}
+function correctedFlaskRecords(db){
+  return {prepare(sql){return db.prepare(/^\s*SELECT\b/i.test(sql)?sql.replace(/\bflask_current_scores\b/g,'effective_flask_current_scores'):sql);},batch(statements){return db.batch(statements);}};
 }
 const json = (body, status = 200) => Response.json(body, {status, headers: {
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
@@ -49,9 +61,10 @@ function bottleLeaders(db,id){
     ORDER BY s.best_score DESC,CASE WHEN r.player_id=s.player_id THEN 0 ELSE 1 END,s.best_at,s.player_id LIMIT 5`);
   return fresh?statement.bind(id):statement.bind(id,id);
 }
-const publicLeaders=(rows,playerId)=>rows.map((row,i)=>({rank:i+1,name:row.name,score:row.score,highestTile:row.highestTile,isYou:row.player_id===playerId}));
+const publicLeaders=(rows,playerId)=>rows.map((row,i)=>({rank:i+1,name:safePlayerName(row.name),score:row.score,highestTile:row.highestTile,isYou:row.player_id===playerId}));
 async function summary(env, playerId) {
   const rule=env.mergeRule??ruleFor();
+  const correction=rule.id==='two'&&playerId?await env.ACHIEVEMENTS.prepare('SELECT revision FROM flask_record_corrections WHERE player_id=?').bind(playerId).first():null;
   const results = await env.ACHIEVEMENTS.batch([
     env.ACHIEVEMENTS.prepare('SELECT COUNT(*) AS count FROM players WHERE highest_tile >= ?').bind(rule.milestone),
     env.ACHIEVEMENTS.prepare(RECORD),
@@ -69,27 +82,34 @@ async function summary(env, playerId) {
     env.ACHIEVEMENTS.prepare(`SELECT p.id AS player_id,p.name,p.best_score AS score,p.highest_tile AS highestTile
       FROM players p LEFT JOIN world_record r ON r.slot=1 WHERE p.best_score>0
       ORDER BY p.best_score DESC,CASE WHEN r.player_id=p.id THEN 0 ELSE 1 END,p.best_at,p.id LIMIT 5`),
-    ...BOTTLE_IDS.map(id=>bottleLeaders(env.ACHIEVEMENTS,id))
+    ...BOTTLE_IDS.map(id=>bottleLeaders(env.ACHIEVEMENTS,id)),
+    env.ACHIEVEMENTS.prepare(`SELECT COALESCE(SUM(merge_count),0) AS total,
+      (SELECT started_at FROM milestone_tracking WHERE id=1) AS startedAt
+      FROM milestone_runs WHERE merge_mode=? AND achievement_epoch=?`).bind(rule.id,achievementEpochFor(rule.id))
   ]);
   const announcement=rule.id==='three'?await env.ACHIEVEMENTS.prepare('SELECT published_at AS publishedAt, expires_at AS expiresAt FROM three_v2_release_notice WHERE id=1').first():null;
   const winner = results[1].results[0];
   const bottles = Object.fromEntries(BOTTLE_IDS.map((id,index) => {
     const record = results[4].results.find(row => row.bottle_id === id);
     const personal = results[6].results.find(row => row.bottle_id === id);
-    return [id, {record: record ? {name: record.name, score: record.score, highestTile: record.highestTile} : null,
+    return [id, {record: record ? {name: safePlayerName(record.name), score: record.score, highestTile: record.highestTile} : null,
       leaderboard:publicLeaders(results[10+index].results,playerId),
       isRecordHolder: !!record && record.player_id === playerId,
       highestTile: (id === 'lab-flask' ? results[7].results[0]?.tile : results[5].results.find(row => row.bottle_id === id)?.tile) ?? rule.start,
+      ...(env.waterConicalReset&&id==='conical-flask-water'?{recordEpoch:WATER_CONICAL_RECORD_EPOCH}:{}),
       ...(id === 'lab-flask' ? {recordEpoch: FLASK_RECORD_EPOCH,
+        ...(correction?{correctionRevision:correction.revision}:{}),
         ...(playerId ? {recordPersonal: results[8].results[0] ?? {score: 0, highestTile:rule.start}} : {})} : {}),
       ...(playerId ? {personal: {score: id==='lab-flask'?(results[8].results[0]?.score??0):(personal?.score??0), highestTile: personal?.highestTile??rule.start}} : {})}];
   }));
   return {
     bottles,mergeMode:rule.id,...(rule.id==='three'?{achievementEpoch:THREE_RECORD_EPOCH,announcement}:{}),milestone:rule.milestone,reachedMilestone:results[0].results[0].count,
     leaderboard:publicLeaders(results[9].results,playerId),
+    totalMilestones:results[10+BOTTLE_IDS.length].results[0].total,
+    milestoneTrackingSince:results[10+BOTTLE_IDS.length].results[0].startedAt,
     ...(rule.id==='two'?{reached2048:results[0].results[0].count}:{}),
     highestTile: results[2].results[0].tile ?? rule.start,
-    record: winner ? {name: winner.name, score: winner.best_score, highestTile: winner.highest_tile} : null,
+    record: winner ? {name: safePlayerName(winner.name), score: winner.best_score, highestTile: winner.highest_tile} : null,
     isRecordHolder: !!winner && winner.id === playerId,
     ...(playerId ? {personal: results[3].results[0]} : {}),
     emailReady: !!env.EMAIL && env.EMAIL_ENABLED === 'true'
@@ -99,11 +119,20 @@ async function summary(env, playerId) {
 async function submit(request, env) {
   const rule=env.mergeRule??ruleFor(),validScore=score=>validScoreFor(score,rule),validTile=tile=>validTileFor(tile,rule);
   const {id, hash} = await identity(request), data = await body(request);
+  const retired=await env.ACHIEVEMENTS.prepare('SELECT 1 FROM retired_players WHERE merge_mode=? AND player_id=?').bind(rule.id,id).first();
+  if(retired)fail('This player code was merged. Log in with the older code.',409);
   if(rule.id==='three'&&data.achievementEpoch!==THREE_RECORD_EPOCH)fail('Three Combine achievements restarted. Refresh the game to join the new board.',409);
   const {score, highestTile} = data;
-  const name = typeof data.name === 'string' ? data.name.trim() : '';
-  if (!name || name.length > 32 || /[\u0000-\u001f\u007f]/.test(name)) fail('Choose a name of 1–32 characters.', 400);
+  const submittedName = typeof data.name === 'string' ? data.name.trim() : '';
+  if (!submittedName || submittedName.length > 32 || /[\u0000-\u001f\u007f]/.test(submittedName)) fail('Choose a name of 1–32 characters.', 400);
+  // Old open pages still submit their previous name with progress. Keep their
+  // scores, but never store the reserved name again.
+  const name=safePlayerName(submittedName);
   if (!validScore(score) || !validTile(highestTile)) fail('Invalid achievement.', 400);
+  const milestoneRuns=data.milestoneRuns===undefined?{}:data.milestoneRuns;
+  if(!milestoneRuns||typeof milestoneRuns!=='object'||Array.isArray(milestoneRuns)||Object.keys(milestoneRuns).length>MILESTONE_BATCH_SIZE||
+      Object.entries(milestoneRuns).some(([run,count])=>!validMilestoneRun(run)||!validMilestoneCount(count))||
+      (Object.keys(milestoneRuns).length>0&&highestTile<rule.milestone))fail('Invalid milestone total.',400);
   // Accept attributed submissions from an earlier already-open game page too.
   if (data.bottle !== undefined && !BOTTLE_IDS.includes(data.bottle)) fail('Invalid bottle achievement.', 400);
   if (data.bottles === undefined && data.bottle !== undefined) data.bottles = {[data.bottle]: {score, highestTile}};
@@ -112,13 +141,17 @@ async function submit(request, env) {
         !validTile(record.highestTile) || record.score > score || record.highestTile > highestTile))) fail('Invalid bottle achievement.', 400);
   const submitted = data.flaskRecord;
   if (submitted !== undefined && (!submitted || !Number.isInteger(submitted.epoch) || submitted.epoch<1 || submitted.epoch>FLASK_RECORD_EPOCH || !validScore(submitted.score) ||
+      (submitted.revision!==undefined&&(!Number.isSafeInteger(submitted.revision)||submitted.revision<0)) ||
       !validTile(submitted.highestTile) || submitted.score>score || submitted.highestTile>highestTile)) fail('Invalid flask record.',400);
   // Already-open clients can still update other bottles, but cannot undo the
   // dry-flask reset with a pre-reset personal best or round.
-  const fresh = submitted?.epoch===FLASK_RECORD_EPOCH?submitted:undefined;
+  let fresh = submitted?.epoch===FLASK_RECORD_EPOCH?submitted:undefined;
   if (fresh !== undefined && (
       !validTile(fresh.highestTile) || fresh.score > (data.bottles?.['lab-flask']?.score ?? -1) ||
       fresh.highestTile > (data.bottles?.['lab-flask']?.highestTile ?? 0))) fail('Invalid flask record.', 400);
+  const waterConical=env.waterConicalReset?data.waterConicalRecord:undefined;
+  if(waterConical!==undefined&&(!waterConical||waterConical.epoch!==WATER_CONICAL_RECORD_EPOCH||!validScore(waterConical.score)||!validTile(waterConical.highestTile)||
+      waterConical.score>(data.bottles?.['conical-flask-water']?.score??-1)||waterConical.highestTile>(data.bottles?.['conical-flask-water']?.highestTile??0)))fail('Invalid water conical record.',400);
   const now = Date.now();
   // The token predicate protects existing identities. MAX preserves achievements
   // across new rounds, retries, and concurrent tabs. Ties keep the first holder.
@@ -130,7 +163,13 @@ async function submit(request, env) {
       highest_tile = MAX(players.highest_tile, excluded.highest_tile)
     WHERE players.token_hash = excluded.token_hash`).bind(id, hash, name, score, highestTile, now, now).run();
   if (!result.meta.changes) fail('This player identity could not be verified.', 403);
-  const bottleStatements = Object.entries(data.bottles ?? {}).map(([bottleId, record]) => env.ACHIEVEMENTS.prepare(`
+  const correction=rule.id==='two'?await env.ACHIEVEMENTS.prepare('SELECT revision FROM flask_record_corrections WHERE player_id=?').bind(id).first():null;
+  if(correction&&fresh?.revision!==correction.revision)fresh=undefined;
+  if(Object.keys(milestoneRuns).length)await env.ACHIEVEMENTS.batch(Object.entries(milestoneRuns).map(([run,count])=>env.ACHIEVEMENTS.prepare(`
+    INSERT INTO milestone_runs (merge_mode,achievement_epoch,player_id,run_id,merge_count) VALUES (?,?,?,?,?)
+    ON CONFLICT(merge_mode,achievement_epoch,player_id,run_id) DO UPDATE SET merge_count=MAX(milestone_runs.merge_count,excluded.merge_count)`)
+    .bind(rule.id,achievementEpochFor(rule.id),id,run,count)));
+  const bottleStatements = Object.entries(data.bottles ?? {}).filter(([id])=>!env.waterConicalReset||id!=='conical-flask-water').map(([bottleId, record]) => env.ACHIEVEMENTS.prepare(`
     INSERT INTO bottle_scores (player_id, bottle_id, best_score, highest_tile, best_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(player_id, bottle_id) DO UPDATE SET
       best_at = CASE WHEN excluded.best_score > bottle_scores.best_score THEN excluded.best_at ELSE bottle_scores.best_at END,
@@ -138,13 +177,23 @@ async function submit(request, env) {
       highest_tile = MAX(bottle_scores.highest_tile, excluded.highest_tile)`)
     .bind(id, bottleId, bottleId==='lab-flask'?(fresh?.score??0):record.score, record.highestTile, now));
   if (bottleStatements.length) await env.ACHIEVEMENTS.batch(bottleStatements);
-  if (fresh) await env.ACHIEVEMENTS.prepare(`INSERT INTO flask_current_scores (player_id,best_score,highest_tile,best_at)
+  if(fresh&&correction)await env.ACHIEVEMENTS.prepare(`UPDATE flask_record_corrections SET
+      best_at=CASE WHEN ?>best_score THEN ? ELSE best_at END,
+      best_score=MAX(best_score,?),highest_tile=MAX(highest_tile,?) WHERE player_id=? AND revision=?`)
+    .bind(fresh.score,now,fresh.score,fresh.highestTile,id,correction.revision).run();
+  else if (fresh) await env.ACHIEVEMENTS.prepare(`INSERT INTO flask_current_scores (player_id,best_score,highest_tile,best_at)
     VALUES (?, ?, ?, ?) ON CONFLICT(player_id) DO UPDATE SET
       best_at = CASE WHEN excluded.best_score > flask_current_scores.best_score THEN excluded.best_at ELSE flask_current_scores.best_at END,
       best_score = MAX(flask_current_scores.best_score,excluded.best_score),
       highest_tile = MAX(flask_current_scores.highest_tile,excluded.highest_tile)`)
     .bind(id,fresh.score,fresh.highestTile,now).run();
-  return json(await summary(env, id));
+  if(waterConical)await env.ACHIEVEMENTS.prepare(`INSERT INTO water_conical_current_scores (player_id,best_score,highest_tile,best_at)
+    VALUES (?,?,?,?) ON CONFLICT(player_id) DO UPDATE SET
+      best_at=CASE WHEN excluded.best_score>water_conical_current_scores.best_score THEN excluded.best_at ELSE water_conical_current_scores.best_at END,
+      best_score=MAX(water_conical_current_scores.best_score,excluded.best_score),highest_tile=MAX(water_conical_current_scores.highest_tile,excluded.highest_tile)`)
+    .bind(id,waterConical.score,waterConical.highestTile,now).run();
+  const account=await env.ACHIEVEMENTS.prepare(`SELECT code FROM player_accounts WHERE ${rule.id}_id=?`).bind(id).first();
+  return json({...await summary(env,id),playerName:name,playerCode:account?.code??null});
 }
 
 async function sendMessage(request, env) {
@@ -204,8 +253,10 @@ export default {
       if ((origin && origin !== url.origin) || request.headers.get('Sec-Fetch-Site') === 'cross-site') fail('Please use the game to access achievements.', 403);
       if (url.pathname==='/api/rooms'||url.pathname.startsWith('/api/rooms/')) return await roomsAPI(request,env,body);
       if (!env.ACHIEVEMENTS) fail('Shared achievements are not available yet.', 503);
+      if(url.pathname==='/api/player-code'&&request.method==='POST')return await playerCodes(request,env,body,waterConicalResetActive('two',url.hostname));
+      if(url.pathname==='/api/lab-achievements')return json(await labAchievementsAPI(request,env,{identity,body,fail}));
       const mode=url.searchParams.get('merge')??'two';if(!['two','three'].includes(mode))fail('Choose a valid merge mode.',400);
-      const rule=ruleFor(mode);env={...env,mergeRule:rule,...(rule.count===3?{ACHIEVEMENTS:scopedRecords(env.ACHIEVEMENTS)}:{})};
+      const rule=ruleFor(mode),waterConicalReset=waterConicalResetActive(rule.id,url.hostname);env={...env,mergeRule:rule,waterConicalReset,ACHIEVEMENTS:rule.count===3?scopedRecords(env.ACHIEVEMENTS):correctedFlaskRecords(waterConicalReset?waterConicalRecords(env.ACHIEVEMENTS):env.ACHIEVEMENTS)};
       if (url.pathname === '/api/achievements') {
         if (request.method === 'GET') return json(await summary(env));
         if (request.method === 'POST') return await submit(request, env);

@@ -1,3 +1,4 @@
+import {isReservedName,RESERVED_NAME_MESSAGE} from './name-policy.js?v=115';
 export class RoomClient {
   constructor({onRoom,onStatus,getProgress}){
     Object.assign(this,{onRoom,onStatus,getProgress,room:null,code:null,socket:null,connected:false,stopped:true,retry:0});
@@ -12,8 +13,8 @@ export class RoomClient {
     let result;try{result=await response.json();}catch{throw new Error('Multiplayer is unavailable. Please try again.');}
     if(!response.ok)throw Object.assign(new Error(result.error||'Could not reach the room.'),{status:response.status});return result;
   }
-  async create(name,bottleId,mergeMode='two'){const {code}=await this.api('/api/rooms',{name,bottleId,mergeMode});await this.open(code);}
-  async join(name,code){code=code.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code))throw new Error('Enter the six-character room code.');await this.api(`/api/rooms/${code}/join`,{name});await this.open(code);}
+  async create(name,bottleId,mergeMode='two'){if(isReservedName(name))throw new Error(RESERVED_NAME_MESSAGE);const {code}=await this.api('/api/rooms',{name,bottleId,mergeMode});await this.open(code);}
+  async join(name,code){if(isReservedName(name))throw new Error(RESERVED_NAME_MESSAGE);code=code.trim().toUpperCase();if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code))throw new Error('Enter the six-character room code.');await this.api(`/api/rooms/${code}/join`,{name});await this.open(code);}
   async open(code){
     if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code))throw new Error('Enter a valid room code.');
     this.stopSocket();this.code=code;this.room=null;this.stopped=false;this.retry=0;await this.connect();

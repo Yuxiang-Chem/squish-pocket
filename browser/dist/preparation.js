@@ -1,4 +1,5 @@
-import {bottleFor} from './bottles.js?v=61';
+import {rotorRadius} from './lab-rotors.js?v=122';
+import {bottleFor} from './bottles.js?v=115';
 const original=bottleFor('classic');
 export const HOLE={x:180,y:58};
 export const trayRadius=(level,blobSize=150)=>Math.max(9,Math.min(22,13*1.2**level)*blobSize/100);
@@ -6,7 +7,7 @@ export const trayRadius=(level,blobSize=150)=>Math.max(9,Math.min(22,13*1.2**lev
 export function clusterLayout(items,blobSize=150,vessel=original){
   if(vessel.rackSpread)return items.map((item,i)=>({...item,x:HOLE.x+(i-(items.length-1)/2)*vessel.rackSpread,y:HOLE.y}));
   if(!items.length)return [];
-  const radii=items.map(b=>trayRadius(b.level,blobSize)),positions=[0];
+  const radii=items.map(b=>b.kind==='rotor'?rotorRadius(b.power??1)/1.4:trayRadius(b.level,blobSize)),positions=[0];
   for(let i=1;i<items.length;i++)positions.push(positions[i-1]+(radii[i-1]+radii[i])*1.4*.93);
   const center=items.length===3?positions[1]:(positions[0]+positions.at(-1))/2;
   return items.map((item,i)=>({...item,x:HOLE.x+positions[i]-center,y:HOLE.y}));

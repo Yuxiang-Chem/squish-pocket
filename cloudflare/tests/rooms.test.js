@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import {newRoom,addPlayer,connectPlayer,disconnectPlayer,startMatch,progress,leaveRoom,expireDisconnects,chooseBottle,publicRoom,RECONNECT_GRACE} from '../room-model.js';
 function setup(){const room=newRoom('ABC234','Host','classic','hash-host',1000);addPlayer(room,'Guest','hash-guest');connectPlayer(room,0,1000);connectPlayer(room,1,1000);return room;}
 const update=(round,score,done=false)=>({round,score,shots:score/4,highestTile:32,blobs:[],done,paused:false});
+test('reserved pinyin names cannot create/join rooms and existing names display slot defaults',()=>{
+ for(const name of ['yuxiang','余项','鱼香','宇翔','Yú Xiāng']){
+  assert.throws(()=>newRoom('ABC234',name,'classic','hash'),/reserved/);
+  assert.throws(()=>addPlayer(newRoom('ABC234','Alice','classic','hash'),name,'guest-hash'),/reserved/);
+ }
+ const room=setup();room.players[0].name='宇翔';room.players[1].name='YUXIANG';
+ const view=publicRoom(room,0);assert.equal(view.players[0].name,'Player 1');assert.equal(view.players[1].name,'Player 2');assert.equal(view.players[0].score,room.players[0].score);
+});
 test('room host controls the shared bottle and start; public snapshots exclude credentials',()=>{
   const room=setup();assert.throws(()=>startMatch(room,1,7),/host/);assert.throws(()=>chooseBottle(room,1,'lab-flask'),/host/);
   chooseBottle(room,0,'lab-flask');startMatch(room,0,7,2000);
@@ -54,4 +62,13 @@ test('Three Combine rooms keep the rule and validate triple scores, tiles and re
  assert.ok(progress(room,0,{round:1,score:9,shots:3,highestTile:9,blobs:[],done:true,paused:false}));
  assert.ok(progress(room,1,{round:1,score:27,shots:4,highestTile:27,blobs:[],done:true,paused:false}));assert.equal(room.winner,1);
  startMatch(room,0,43,3000);assert.equal(room.players[0].score,0);assert.equal(room.players[0].highestTile,1);
+});
+
+test('cat paw cup can be created, selected and restarted in both multiplayer rules',()=>{
+ for(const mode of ['two','three']){
+  const room=newRoom('PAW234','Host','cat-paw-cup','host-hash',1000,mode);
+  addPlayer(room,'Guest','guest-hash');connectPlayer(room,0,1000);connectPlayer(room,1,1000);
+  chooseBottle(room,0,'classic');chooseBottle(room,0,'cat-paw-cup');startMatch(room,0,42,2000);
+  assert.equal(publicRoom(room,1).bottleId,'cat-paw-cup');assert.equal(room.mergeMode,mode);
+ }
 });

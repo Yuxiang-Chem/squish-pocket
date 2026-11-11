@@ -2,6 +2,18 @@
 
 An independent physics merge game inspired by Sobosuba, using original code and graphics. Merge matching numbers up to **4096** and keep settled blobs below the dotted line.
 
+The **Cat paw cup / 猫爪杯** has a clear outer tumbler and a suspended,
+paw-shaped inner chamber. Blobs settle into four rounded toes around solid
+glass notches, revealing the paw as the cup fills. Normal progression places it after Three-neck flask
+water (2048 in Two Combine, 2187 in Three Combine),
+with independent saves, achievements and multiplayer support. Its base blob
+size is 115%, or 138% effective in Three Combine. On
+`squish-test.chemisgreat.online`, all nine bottles are available immediately
+in Classic and Multiplayer, with no fabricated milestone records. The
+official host retains normal progression. Run
+`node --test tests/cat-paw-cup.test.js` for its collision and save checks and
+`browser/tests/browser_cat_paw_cup_checks.py` for browser verification.
+
 The preparation area holds three flat, deformable jelly blobs in a row. Tap any one to select it. Pull a blob downward to build shot force, then release to launch it from its own place in the row, not from the middle. Downward distance controls force: a short pull is gentle and a 180-unit pull reaches full force. A pull counts as charging when it moves down more than 4 units and its downward part exceeds 35% of its sideways part, so diagonal pulls toward the bottle charge too. The aiming guide appears as soon as charging starts, and the aim angle stays steady during the first 24 units of pull. Return to the starting height or cancel to stop; lifting above the starting point changes the gesture into preparation mode. The blob visibly stretches while charging, the force meter and guide update, and charging cannot cause a preparation merge.
 
 Lift a blob upward to merge or rearrange it. Move across the preparation row and neighboring blobs slide into the vacated slots; release near the row to insert it in the highlighted position. Moving the middle blob to the right pushes the old right blob into the middle. Moving an end blob to the other end shifts both remaining blobs in order. Matching targets stay still so a lifted blob can contact them for synthesis. A lifted gesture never becomes a shot when lowered again. Releases far from the row return around the glass under the invisible attraction. Preparation bodies cannot be placed directly inside the bottle.
@@ -18,7 +30,9 @@ Bottle merges are not instant. When two matching blobs first touch, they fuse fo
 
 The 360×420 playfield offers a **Your bottle** selector. **Original bottle** is the default and retains its original outline, broad mouth, rounded rectangular chamber, collision code, launch behavior, and capacity line. **Three-neck flask** is a separate vessel based on a laboratory reference: a wider round lower chamber with about 22% more playable area, a taller and wider frosted central joint, two narrower angled side joints, a 750 mL mark, and a writing patch. Its three openings have their own heights and angles, and the physics uses the same outline that is drawn. The ready row spreads to align with its mouths. Angled mouth crossings are tracked along real resolved particle paths; closed glass between necks blocks passage. Whole membrane edges are checked against the neck saddles and shoulders, so a body cannot bridge the intervening glass even when its particles are inside. Fully interior blobs are drawn through the vessel’s clipping path to keep smoothed curves clear of the glass. A shot whose center misses the openings into either gap tumbles outside and ends the round, even if its soft edges brush a neck. The fall remains visible before the results appear. Normal incoming values 2–32 enter from each slot at gentle, medium and full force in a 45-case test matrix. Side approaches get time to reach their lower openings before spill detection applies. Angled or oversized shots may catch the flask's glass. The original bottle keeps its prior aiming guarantees.
 
-Each bottle saves its own round in this browser. Switching bottles saves the current pile before loading the other bottle's round, and returning to a saved round offers Resume. The chosen bottle survives reload. Older saves without a bottle ID restore to Original bottle; this also restores the original vessel for saves made during the replaced-bottle version. All four bottle choices keep independent personal and world scores. The overall achievement history stays shared. Stiffness and viscosity stay locked for every bottle.
+New players can select only **Original bottle**. Each bottle must personally reach **2048 in Two Combine** or **2187 in Three Combine** to unlock the next bottle. Progress follows the displayed order: Original → Original with water → Separating funnel → Conical flask → Separating funnel with water → Conical flask with water → Three-neck flask → Three-neck flask with water. The two rules progress independently. A total score, public record or milestone in a later bottle cannot skip an unfinished earlier step. Existing qualifying personal records and saved rounds count toward their steps. Locked bottles keep their saved piles until unlocked.
+
+Each bottle saves its own round in this browser. Switching bottles saves the current pile before loading the other bottle's round, and returning to a saved round offers Resume. The chosen bottle survives reload. Older saves without a bottle ID restore to Original bottle; this also restores the original vessel for saves made during the replaced-bottle version. All eight bottle choices keep independent personal and world scores. The overall achievement history stays shared. Stiffness and viscosity stay locked for every bottle.
 
 The sliders icon opens a read-only physics preview. Stiffness is locked at 10%, viscosity at 0%, and blob size at 150% for everyone. Existing saves adopt these fixed values while preserving the pile, score, and shots. Round pause, saved-resume, and game-over summaries show the current bottle’s personal best and world record, with the bottle name above the scores. The world record sits immediately to the right of Personal Best. Shared records refresh when a summary opens and show a dash until available.
 
@@ -82,3 +96,20 @@ For solo play, tap a bottle card to show a blob and **Start game** inside that
 same card. Tap the card again to start or resume its saved pile. Choosing a
 different card moves the start control there. The bottle list and scroll
 position stay in place, and choosing alone does not change saved rounds.
+
+Player names containing “yuxiang” or Chinese characters pronounced yu + xiang
+are reserved, ignoring tones, case and separators. This includes 余项、鱼香、宇翔
+and traditional/polyphonic variants. New manual choices show a bilingual error;
+old saved names fall back to the default. The server replaces reserved names in
+old progress submissions with the default while retaining scores and identity.
+
+Players receive a private 11-character recovery code automatically. The home
+screen and Achievements show the code and a login form. One code restores both
+combine modes' personal bests and bottle unlocks on another browser/device.
+Logging into an existing code combines per-bottle score/tile maxima, keeps the
+entered account's names and code, and invalidates the current account's code.
+Unfinished rounds remain local. A code grants account access; keep it private.
+
+Heated Lab uses the dry conical flask and Two Combine. The console controls
+heating and magnetic stirring, and the game displays liquid volume and score.
+Heated Lab personal bests stay in the browser.

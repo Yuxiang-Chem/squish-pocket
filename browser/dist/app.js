@@ -1,26 +1,42 @@
-import {recordEligible,recordScore} from './record-epoch.js?v=61';
-import {CURRENT_RULE,ruleFor,saveKeyFor} from './merge-rules.js?v=61';
-import {createStartPage} from './start-page.js?v=61';
-import {Engine,blob,WIDTH,HEIGHT,MAX_LEVEL,setReducedMergeMotion} from './engine.js?v=61';
-import {MAX_ANGLE,aimFromPoint,clampAngle,launchOrigin} from './controls.js?v=6';
-import {PHYSICS_DEFAULTS_VERSION,playerPhysics} from './physics-settings.js?v=31';
-import {RackMotion} from './rack-motion.js?v=61';
-import {isBottleId} from './bottles.js?v=61';
+import {drawBlobArt,BLOB_COLORS as colors} from './blob-art.js?v=116';
+import {createMergePreviews} from './merge-preview.js?v=116';
+import {t,onLanguageChange,mountLanguagePicker} from './i18n.js?v=123';
+import {recordEligible,recordScore} from './record-epoch.js?v=115';
+import {stampFlaskRound,flaskRoundEligible,FLASK_CORRECTION_NOTICE} from './record-correction.js?v=115';
+import {CURRENT_RULE,ruleFor,saveKeyFor,valueFor} from './merge-rules.js?v=115';
+import {createStartPage} from './start-page.js?v=123';
+import {Engine,blob,WIDTH,HEIGHT,MAX_LEVEL,setReducedMergeMotion} from './engine.js?v=115';
+import {MAX_ANGLE,aimFromPoint,clampAngle,launchOrigin} from './controls.js?v=115';
+import {DEFAULT_PHYSICS,PHYSICS_DEFAULTS_VERSION,VESSEL_DEFAULTS_VERSION,upgradeVesselDefaults,playerPhysics,normalizePhysics,defaultPhysicsFor} from './physics-settings.js?v=115';
+import {physicsControlsAllowed,readTestPhysics,writeTestPhysics,resetTestPhysics,PHYSICS_CHANGE_EVENT} from './test-physics.js?v=115';
+import {readyCanMerge} from './rack.js?v=115';
+import {RackMotion} from './rack-motion.js?v=122';
+import {isBottleId} from './bottles.js?v=115';
+import {canChooseBottle,nextBottleUnlock,bottleUnlockMessage} from './bottle-access.js?v=115';
 
-import {DragMotion} from './drag-motion.js?v=29';
-import {HOLE,dragOutsideGlass} from './preparation.js?v=61';
-import {pullMode,pullShot,insertionIndex} from './preparation-gesture.js?v=29';
-import {installShootTouchGuard} from './shoot-touch.js?v=29';
-import {connectAchievements} from './achievements.js?v=61';
+import {DragMotion} from './drag-motion.js?v=115';
+import {HOLE,dragOutsideGlass} from './preparation.js?v=122';
+import {pullMode,pullShot,insertionIndex} from './preparation-gesture.js?v=115';
+import {installShootTouchGuard} from './shoot-touch.js?v=115';
+import {connectAchievements} from './achievements.js?v=123';
+import {createLabRenderer,isLabBottle} from './lab.js?v=122';
+import {HeatedLabSimulation,drawHeatedEffects} from './heated-lab.js?v=122';
+import {drawStirBar} from './lab-rotors.js?v=122';
 
 const $=id=>document.getElementById(id);
-const colors=['#eaaa8c','#e6c87f','#afc4a0','#9abfcb','#b6abca','#d9a3b7','#80b6a6','#d8ab71','#9faed0','#d5c788','#c395c6','#e49e7d'];
 const canvas=$('canvas'),ctx=canvas.getContext('2d'),overlay=$('overlay');
+const mergePreviews=createMergePreviews();
 installShootTouchGuard($('shoot'));
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches;
 setReducedMergeMotion(reducedMotion);
 let page='menu',gameMode='classic',activeRoom=null,roomConnected=false,currentMatchKey='',shownResult='',shell;
+let labSim=null,lastLabState='',lastConsoleState='';
+const labRounds=new Map();
+const labBestKey=id=>`squish-pocket-lab-best:heated:${id}`;
 let activeRule=CURRENT_RULE;
+let testPhysics=readTestPhysics(),settingsBottleId='classic',settingsContext='classic',menuPhysics=defaultPhysicsFor('classic');
+window.addEventListener(PHYSICS_CHANGE_EVENT,event=>{if(physicsControlsAllowed())testPhysics=normalizePhysics(event.detail);});
+const classicPhysics=()=>physicsControlsAllowed()?{...testPhysics}:defaultPhysicsFor(engine.bottleId);
 let engine=new Engine(undefined,'classic',activeRule.id),started=false,paused=false,aimAngle=0,power=.25,pointer=null,aimCancelled=false,keyboardAiming=false;
 let particles=[],rackRings=[],rackSparks=[],lastTime=performance.now(),accumulator=0,saveElapsed=0,best=0,sound=true,audio=null,lastSound=0;
 let spillReveal=0,endedShown=false,highestSeen=0,storageWarning=false,toastTimer;
@@ -29,46 +45,54 @@ let rackGesture=null,aimGesture=null,fireGesture=null;
 const dragMotion=new DragMotion(reducedMotion);
 const dragCanvas=document.createElement('canvas'),dragCtx=dragCanvas.getContext('2d');
 dragCanvas.className='prep-drag-layer';dragCanvas.setAttribute('aria-hidden','true');document.body.append(dragCanvas);
-let previewEngine=null,previewAccumulator=0,previewAge=0;
+let previewEngine=null,previewAccumulator=0,previewAge=0,overlayCopy=null,lastToast='';
 const selectedBottleKey=()=>'squish-pocket-selected-bottle'+(activeRule.id==='three'?':three':'');
 function savedBottle(){
-  try{const id=localStorage.getItem(selectedBottleKey());if(isBottleId(id))return id;}catch{}
+  try{const id=localStorage.getItem(selectedBottleKey());if(isBottleId(id)&&bottleAvailable(id))return id;}catch{}
   return 'classic';
 }
+const bottleAvailable=(id,mode=activeRule.id)=>canChooseBottle(id,achievements.getProfile(mode),mode);
 const saveKey=id=>saveKeyFor(id,activeRule.id);
 function restoreBottle(id,restoreSound=false){
-  engine=new Engine(undefined,id,activeRule.id);started=false;paused=false;
+  engine=new Engine(undefined,id,activeRule.id);started=false;paused=false;let continuing=false;
   try{
     const data=JSON.parse(localStorage.getItem(saveKey(id)));
     if(data?.version===1){
       const restored=Engine.restore(data.engine);
-      if(restored?.bottleId===id&&restored.mergeMode===activeRule.id){engine=restored;engine.setPhysics(playerPhysics());started=data.started===true;paused=started;}
+      if(restored?.bottleId===id&&restored.mergeMode===activeRule.id){engine=restored;engine.setPhysics(upgradeVesselDefaults(engine.physics,id,data.vesselDefaultsVersion));continuing=true;started=data.started===true;paused=started;}
       if(recordEligible(engine)&&Number.isSafeInteger(data.best)&&data.best>=0)best=Math.max(best,data.best);
       if(restoreSound&&typeof data.sound==='boolean')sound=data.sound;
     }
   }catch{/* A missing or unavailable save starts a new bottle. */}
+  if(physicsControlsAllowed()){testPhysics=continuing?normalizePhysics(engine.physics):defaultPhysicsFor(id);writeTestPhysics(testPhysics);}
+  engine.setPhysics(classicPhysics());
 }
+const achievements=connectAchievements({getEngine:()=>engine,getBest:()=>best,
+  canCelebrate:()=>gameMode!=='heated-lab'&&(!started||(engine.over&&endedShown)||(gameMode==='multiplayer'&&activeRoom?.phase==='finished')),cancelAim,toast});
 let selectedBottle=savedBottle();
-restoreBottle(selectedBottle,true);
+restoreBottle(selectedBottle,true);settingsBottleId=engine.bottleId;menuPhysics=defaultPhysicsFor(settingsBottleId);
 best=Math.max(best,recordScore(engine));
 highestSeen=Math.max(0,...engine.blobs.map(b=>b.level));
 rackMotion.setBottle(engine.bottleId);rackMotion.setPhysics(engine.physics,engine.mergeMode);rackMotion.reset(engine.rackOrder());
-const achievements=connectAchievements({getEngine:()=>engine,getBest:()=>best,
-  canCelebrate:()=>!started||(engine.over&&endedShown)||(gameMode==='multiplayer'&&activeRoom?.phase==='finished'),cancelAim,toast});
 best=Math.max(best,achievements.profile.score);
 achievements.observe(engine,best);
 
 function save(){
+  if(gameMode==='heated-lab'){
+    best=Math.max(best,engine.score,engine.labBest??0);engine.labBest=best;
+    try{localStorage.setItem(labBestKey(engine.bottleId),String(best));}catch{}
+    return;
+  }
   achievements.observe(engine,best);
   try{
-    const data={version:1,physicsDefaultsVersion:PHYSICS_DEFAULTS_VERSION,engine,started,best,sound};
+    const data={version:1,physicsDefaultsVersion:PHYSICS_DEFAULTS_VERSION,vesselDefaultsVersion:VESSEL_DEFAULTS_VERSION,engine,started,best,sound};
     if(gameMode==='classic')localStorage.setItem(saveKey(engine.bottleId),JSON.stringify(data));
     else if(activeRoom&&currentMatchKey===`${activeRoom.code}:${activeRoom.round}`)localStorage.setItem(`squish-pocket-match:${currentMatchKey}`,JSON.stringify({...data,round:activeRoom.round,seed:activeRoom.seed}));
   }
   catch{if(!storageWarning){toast('Browser saving is unavailable');storageWarning=true;}}
 }
 function toast(message){
-  $('toast').textContent=message;$('toast').classList.add('show');
+  lastToast=message;$('toast').textContent=t(message);$('toast').classList.add('show');
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),2400);
 }
 function unlockAudio(){
@@ -92,34 +116,40 @@ function cancelAim(){
   if(oldPointer!==null)for(const target of [canvas,$('shoot')])if(target.hasPointerCapture(oldPointer))target.releasePointerCapture(oldPointer);
 }
 function modalOpen(){return !!document.querySelector('dialog[open]');}
-function playable(){return page==='game'&&started&&!paused&&!engine.over&&!modalOpen()&&(gameMode==='classic'||(roomConnected&&activeRoom?.phase==='playing'&&activeRoom.players[activeRoom.you]?.status==='playing'));}
+function playable(){return page==='game'&&started&&!paused&&!engine.over&&!modalOpen()&&(gameMode!=='multiplayer'||(roomConnected&&activeRoom?.phase==='playing'&&activeRoom.players[activeRoom.you]?.status==='playing'));}
 
 function showOverlay({kicker,title,description,button,action,secondary,secondaryAction,footnote,friends=false,stats=false}){
+  overlayCopy={kicker,title,description,button,action,secondary,secondaryAction,footnote,friends,stats};
   cancelAim();overlay.classList.remove('hidden');
   overlay.querySelector('.intro-friends').classList.toggle('hidden',!friends);
   $('round-stats').classList.toggle('hidden',!stats);
   $('round-bottle').classList.toggle('hidden',!stats);
-  if(stats){achievements.renderRoundStats();void achievements.sync(true);}
-  $('overlay-kicker').textContent=kicker;$('overlay-title').innerHTML=title;
-  $('overlay-description').textContent=description;$('start').querySelector('span').textContent=button;
+  if(stats){achievements.renderRoundStats();if(gameMode!=='heated-lab')void achievements.sync(true);}
+  $('overlay-kicker').textContent=t(kicker);$('overlay-title').replaceChildren(...t(title).split(/<br\s*\/?>/i).flatMap((part,i)=>i?[document.createElement('br'),document.createTextNode(part)]:[document.createTextNode(part)]));
+  $('overlay-description').textContent=t(description);$('start').querySelector('span').textContent=t(button);
   $('start').onclick=action;$('secondary').classList.toggle('hidden',!secondary);
-  $('secondary').textContent=secondary??'';$('secondary').onclick=secondaryAction??null;
-  $('overlay-footnote').textContent=footnote??'';
+  $('secondary').textContent=t(secondary??'');$('secondary').onclick=secondaryAction??null;
+  $('overlay-footnote').textContent=t(footnote??'');
+}
+function resetRoundPhysics(id){
+  settingsBottleId=id;menuPhysics=defaultPhysicsFor(id);
+  testPhysics=resetTestPhysics(id);window.dispatchEvent(new CustomEvent(PHYSICS_CHANGE_EVENT,{detail:testPhysics}));return testPhysics;
 }
 function newGame(){
+  if(gameMode==='heated-lab'){startHeatedLabRound(engine.bottleId,{fresh:true});return;}
   if(gameMode!=='classic')return;
   achievements.observe(engine,best);
-  const physics=engine.physics;
-  engine=new Engine(undefined,engine.bottleId,activeRule.id);engine.setPhysics(physics);started=true;paused=false;endedShown=false;spillReveal=0;highestSeen=0;
+  const physics=resetRoundPhysics(engine.bottleId);
+  engine=new Engine(undefined,engine.bottleId,activeRule.id);stampFlaskRound(achievements.profile,engine);engine.setPhysics(physics);started=true;paused=false;endedShown=false;spillReveal=0;highestSeen=0;
   particles=[];rackRings=[];rackSparks=[];aimAngle=0;cancelAim();accumulator=0;
-  rackMotion.reset([]);rackMotion.play(engine.rackEvents,engine.rackOrder());
+  rackMotion.setPhysics(engine.physics,engine.mergeMode);rackMotion.reset([]);rackMotion.play(engine.rackEvents,engine.rackOrder());
   overlay.classList.add('hidden');unlockAudio();updateHUD();save();canvas.focus({preventScroll:true});
 }
 function resume(){paused=false;overlay.classList.add('hidden');accumulator=0;unlockAudio();updateHUD();canvas.focus({preventScroll:true});}
 function pauseGame(){
   if(!started||engine.over)return;
   paused=true;cancelAim();save();updateHUD();
-  showOverlay({kicker:'A MOMENT TO YOURSELF',title:'Take a breather.',description:'Your little pile will be here.',button:'Keep squishing',action:resume,footnote:'SAVED IN THIS BROWSER.',friends:true,stats:true});
+  showOverlay({kicker:'A MOMENT TO YOURSELF',title:'Take a breather.',description:'Your little pile will be here.',button:'Keep squishing',action:resume,footnote:gameMode==='heated-lab'?'HEATED LAB BEST SAVED IN THIS BROWSER.':'SAVED IN THIS BROWSER.',friends:true,stats:true});
 }
 function showMatchOverlay(){
   if(activeRoom?.phase==='finished'){
@@ -129,11 +159,13 @@ function showMatchOverlay(){
   }
   showOverlay({kicker:'YOUR ROUND IS COMPLETE',title:engine.endReason==='spill'?'A little spill.':'A lovely little pile.',description:'Your score is saved for this match. Check your friend’s progress in the room.',button:'View match',action:()=>shell.showRoom(),friends:true,stats:true});
 }
+const spilledOutside=()=>engine.endReason==='spill'||engine.endReason==='liquid-spill';
 function finish(){
   if(endedShown)return;endedShown=true;cancelAim();best=Math.max(best,recordScore(engine));save();updateHUD();
   if(gameMode==='multiplayer'){shell.publish();showMatchOverlay();return;}
-  const spilled=engine.endReason==='spill';
-  showOverlay({kicker:spilled?'OUTSIDE THE BOTTLE':recordEligible(engine)&&engine.score>0&&engine.score>=achievements.roundRecords().personalBest?'A NEW PERSONAL BEST':'A LOVELY LITTLE PILE',title:spilled?'A little spill.':'Full of feelings.',description:spilled?'Game over — a blob fell outside the bottle.':`${engine.shots} little drops`,button:'One more round',action:newGame,footnote:'THERE’S ALWAYS ROOM FOR A FRESH START.',friends:true,stats:true});
+  const spilled=spilledOutside();
+  const spillDescription=engine.endReason==='liquid-spill'?'Game over. The liquid reached the rim.':'Game over — a blob fell outside the bottle.';
+  showOverlay({kicker:spilled?'OUTSIDE THE BOTTLE':recordEligible(engine)&&flaskRoundEligible(achievements.profile,engine)&&engine.score>0&&engine.score>=achievements.roundRecords().personalBest?'A NEW PERSONAL BEST':'A LOVELY LITTLE PILE',title:spilled?'A little spill.':'Full of feelings.',description:spilled?spillDescription:`${engine.shots} little drops`,button:'One more round',action:newGame,footnote:'THERE’S ALWAYS ROOM FOR A FRESH START.',friends:true,stats:true});
 }
 // Shots leave from wherever the selected ready blob currently is.
 function launchPoint(){
@@ -147,31 +179,61 @@ function shoot(){
   if(rackMotion.busy)rackMotion.interrupt(engine.rackOrder());
   unlockAudio();
   const firedId=engine.selectedId;
-  if(engine.shoot(aimAngle,power,true,origin)){
+  if(gameMode==='heated-lab'?labSim.fire(aimAngle,power,origin,true):engine.shoot(aimAngle,power,true,origin)){
     rackMotion.play(engine.rackEvents,engine.rackOrder(),firedId);
     pop(0,true);updateHUD();save();
   }
   cancelAim();
 }
+function updateHeatedConsole(force=false){
+  const sim=engine.heatedLab?labSim:null;
+  const panel=$('heated-console');
+  if(force)panel.classList.toggle('hidden',!sim);
+  if(!sim)return;
+  const volume=Math.ceil(sim.liquidUnits);
+  const active=playable();
+  const waiting=sim.projectiles.filter(p=>p.kind==='rotor'&&p.entered).length+Number(!!sim.rotors.incoming);
+  const state=[sim.heating,sim.boiling,sim.rotors.enabled,sim.rotors.stirring,waiting,engine.score,volume,active].join(':');
+  if(!force&&state===lastConsoleState)return;
+  lastConsoleState=state;
+  $('toggle-heating').setAttribute('aria-pressed',String(sim.heating));
+  $('toggle-stir').setAttribute('aria-pressed',String(!!sim.rotors.enabled));
+  $('toggle-heating').disabled=$('toggle-stir').disabled=!active;
+  $('heated-status').textContent=t(sim.boiling?'Boiling':sim.heating?'Heating up':'Heat off');
+  let stirStatus=t('Stir off');
+  if(sim.rotors.enabled)stirStatus=t(waiting?'Centering stir bar':sim.rotors.stirring?'Stirring':'Waiting for a stir bar');
+  else if(waiting)stirStatus=t('Bars in flask: {count}',{count:waiting});
+  $('stir-status').textContent=stirStatus;
+  $('heated-score').textContent=engine.score.toLocaleString();
+  $('heated-volume').textContent=volume.toLocaleString();
+  panel.dataset.heating=String(sim.heating);
+  panel.dataset.boiling=String(sim.boiling);
+  panel.dataset.stirring=String(sim.rotors.stirring);
+}
 function updateHUD(){
   achievements.renderRoundStats();
+  updateHeatedConsole(true);
+  canvas.dataset.gameMode=gameMode;canvas.dataset.rule=engine.mergeMode;canvas.dataset.shots=engine.shots;
+  canvas.dataset.rotorPower=labSim?.rotors.power??0;canvas.dataset.stirPhase=labSim?.rotors.phase??'waiting';canvas.dataset.dissolved=labSim?.dissolved??0;
   engine.rackOrder().forEach((item,i)=>{
     const button=$(`rack-${i}`);button.dataset.blobId=item.id;
     positionChoice(item,i);
-    button.setAttribute('aria-label',`${engine.value(item.level)} blob, pull down to charge a shot, lift up to ${engine.rules.count===3?'rearrange':'merge or rearrange'}`);
+    button.dataset.kind=item.kind??'blob';button.dataset.level=item.level;button.dataset.power=item.kind==='rotor'?item.power??1:0;
+    const name=item.kind==='acid'?'Strong acid blob':item.kind==='rotor'?'Magnetic stir bar':`${engine.value(item.level)} blob`;
+    button.setAttribute('aria-label',t(`${name}, pull down to charge a shot, lift up to ${engine.rules.count===3?'rearrange':'merge or rearrange'}`));
     button.setAttribute('aria-pressed',String(item.id===engine.selectedId));button.disabled=!playable();
-    button.title=`Choose ${engine.value(item.level)} to shoot`;
+    button.title=t(`Choose ${name} to shoot`);
   });
   updateShootAvailability();
   $('restart').classList.toggle('hidden',gameMode==='multiplayer');
   $('pause').disabled=!started||engine.over;
-  $('pause').setAttribute('aria-label',paused?'Resume game':'Pause game');
+  $('pause').setAttribute('aria-label',t(paused?'Resume game':'Pause game'));
   $('pause').querySelector('use').setAttribute('href',paused?'#i-play':'#i-pause');
-  $('sound').setAttribute('aria-label',sound?'Turn sound off':'Turn sound on');
+  $('sound').setAttribute('aria-label',t(sound?'Turn sound off':'Turn sound on'));
   $('sound').setAttribute('aria-pressed',String(sound));
   $('sound').querySelector('use').setAttribute('href',sound?'#i-sound':'#i-muted');
   updateAimUI();
-  canvas.setAttribute('aria-label',`${engine.vessel.name}. Three ready blobs: ${engine.rackOrder().map(b=>engine.value(b.level)).join(', ')}. Selected ${engine.value(engine.current)}. Aim through the opening. Use 1, 2, 3 to select a blob, left and right to aim, up and down for force, space to shoot.`);
+  canvas.setAttribute('aria-label',t(`${gameMode==='heated-lab'?'Heated Lab · Two Combine. ':''}${engine.vessel.name}. Three ready items: ${engine.rackOrder().map(b=>b.kind==='acid'?t('acid blob'):b.kind==='rotor'?t('stir bar'):engine.value(b.level)).join(', ')}. Aim through the opening. Use 1, 2, 3 to select an item, left and right to aim, up and down for force, space to shoot.`));
 }
 function chooseSlot(index){
   if(!playable()||pointer!==null||rackGesture)return;
@@ -193,17 +255,20 @@ function positionChoice(item,i){
 }
 function updateAimUI(){
   $('power-fill').style.width=`${Math.max(4,power*100)}%`;
-  $('shoot').textContent=fireGesture?(fireGesture.manual&&power<=0?'Release to cancel':`Release · ${Math.round(power*100)}%`):'Hold to shoot ↓';
-  if(engine.over){$('hint').textContent=gameMode==='multiplayer'?'ROUND COMPLETE · CHECK THE ROOM':engine.endReason==='spill'?'GAME OVER · A BLOB FELL OUTSIDE':'ROUND OVER · ONE MORE ROUND?';return;}
+  $('shoot').textContent=t(fireGesture?(fireGesture.manual&&power<=0?'Release to cancel':`Release · ${Math.round(power*100)}%`):'Hold to shoot ↓');
+  if(engine.over){$('hint').textContent=t(engine.endReason==='liquid-spill'?'GAME OVER · LIQUID SPILL':gameMode==='multiplayer'?'ROUND COMPLETE · CHECK THE ROOM':engine.endReason==='spill'?'GAME OVER · A BLOB FELL OUTSIDE':'ROUND OVER · ONE MORE ROUND?');return;}
   if(rackGesture?.mode==='charge'){
-    $('hint').textContent=aimCancelled?'PULL FARTHER DOWN TO CHARGE · RETURN UP TO CANCEL':`FORCE ${Math.round(power*100)}% · RELEASE TO SHOOT`;
+    $('hint').textContent=t(aimCancelled?'PULL FARTHER DOWN TO CHARGE · RETURN UP TO CANCEL':`FORCE ${Math.round(power*100)}% · RELEASE TO SHOOT`);
   }else if(rackGesture?.mode==='drag'){
-    if(engine.rules.count===3){$('hint').textContent='LIFT TO REARRANGE · THREE EQUAL BLOBS MAKE ONE';return;}
-    $('hint').textContent=rackGesture.mergeTarget?'LOWER ON THE MATCHING BLOB TO MERGE':rackGesture.lifted&&rackGesture.dropIndex!==null?`RELEASE TO PLACE ${['LEFT','IN THE MIDDLE','RIGHT'][rackGesture.dropIndex]} · MATCHING BLOBS MERGE`:rackGesture.blocked?'LIFT TO REARRANGE · RELEASE TO RETURN':'MATCHING CONTACTS MERGE · RELEASE TO RETURN';
-  }else if(rackMotion.busy){$('hint').textContent='PREPARING YOUR NEXT BLOBS…';}
-  else if(fireGesture)$('hint').textContent=`FORCE ${Math.round(power*100)}% · ↑↓ FORCE · ←→ AIM · RELEASE TO FIRE`;
-  else if(aimGesture||keyboardAiming)$('hint').textContent=`FORCE ${Math.round(power*100)}% · RELEASE TO SHOOT`;
-  else $('hint').innerHTML=engine.rules.count===3?'PULL DOWN TO SHOOT <span>·</span> LIFT UP TO REARRANGE':'PULL DOWN TO SHOOT <span>·</span> LIFT UP TO MERGE & REARRANGE';
+    if(engine.rules.count===3){$('hint').textContent=t('LIFT TO REARRANGE · THREE EQUAL BLOBS MAKE ONE');return;}
+    $('hint').textContent=t(rackGesture.mergeTarget?'LOWER ON THE MATCHING BLOB TO MERGE':rackGesture.lifted&&rackGesture.dropIndex!==null?`RELEASE TO PLACE ${['LEFT','IN THE MIDDLE','RIGHT'][rackGesture.dropIndex]} · MATCHING BLOBS MERGE`:rackGesture.blocked?'LIFT TO REARRANGE · RELEASE TO RETURN':'MATCHING CONTACTS MERGE · RELEASE TO RETURN');
+  }else if(rackMotion.busy){$('hint').textContent=t('PREPARING YOUR NEXT BLOBS…');}
+  else if(fireGesture)$('hint').textContent=t(`FORCE ${Math.round(power*100)}% · ↑↓ FORCE · ←→ AIM · RELEASE TO FIRE`);
+  else if(aimGesture||keyboardAiming)$('hint').textContent=t(`FORCE ${Math.round(power*100)}% · RELEASE TO SHOOT`);
+  else {
+    const selected=engine.rack.find(b=>b.id===engine.selectedId);
+    $('hint').innerHTML=t(selected?.kind==='acid'?'ACID · DISSOLVES THE FIRST BLOB AND DEDUCTS ITS VALUE':selected?.kind==='rotor'?'STIR BAR · SHOOT INTO THE FLASK, THEN OPEN STIR':engine.rules.count===3?'PULL DOWN TO SHOOT <span>·</span> LIFT UP TO REARRANGE':'PULL DOWN TO SHOOT <span>·</span> LIFT UP TO MERGE & REARRANGE');
+  }
 }
 function updateShootAvailability(){
   // Native disabled buttons can bypass touch handlers on iOS. Guard actions
@@ -274,7 +339,7 @@ function updatePointer(event){
   if(p.y<g.startY-12)g.lifted=true;
   g.dropIndex=g.lifted?insertionIndex(p,g.anchors,g.home.y):null;
   const neighbor=engine.rack[g.dropIndex];
-  g.mergeTarget=engine.rules.count===2&&!!neighbor&&neighbor.id!==g.id&&neighbor.level===item.level;
+  g.mergeTarget=engine.rules.count===2&&!!neighbor&&neighbor.id!==g.id&&readyCanMerge(neighbor,item);
   rackMotion.previewInsertion(g.id,g.mergeTarget?null:g.dropIndex);
   const target=dragOutsideGlass({x:g.x,y:g.y},p,item.body.renderRadius,engine.vessel);
   g.x=target.x;g.y=target.y;g.blocked=target.blocked;
@@ -359,22 +424,74 @@ document.addEventListener('keydown',event=>{
 $('pause').onclick=()=>paused?resume():pauseGame();
 $('sound').onclick=()=>{sound=!sound;unlockAudio();updateHUD();save();if(sound)pop(1);};
 $('restart').onclick=()=>{
-  if(gameMode!=='classic')return;
+  if(gameMode==='multiplayer')return;
   if(!started||engine.over||engine.shots===0)newGame();else {cancelAim();$('reset-dialog').showModal();}
 };
 $('confirm-reset').onclick=()=>{$('reset-dialog').close();newGame();};
-$('help').onclick=()=>{cancelAim();$('guide').showModal();};
+$('help').onclick=()=>{
+  cancelAim();
+  const slot=$('heated-guide-slot');
+  slot.classList.toggle('hidden',!engine.heatedLab);
+  if(engine.heatedLab)slot.append($('heated-rules'));
+  $('guide').showModal();
+};
+$('toggle-heating').onclick=()=>{
+  if(!engine.heatedLab||!playable())return;
+  labSim.setHeating(!labSim.heating);
+  updateHeatedConsole();
+};
+$('toggle-stir').onclick=()=>{
+  if(!engine.heatedLab||!playable())return;
+  labSim.setStirring(!labSim.rotors.enabled);
+  updateHeatedConsole();
+};
+const physicsBottle=()=>page==='game'?engine.bottleId:settingsBottleId;
+const physicsRule=()=>page==='game'?engine.mergeMode:settingsContext==='heated-lab'?'two':activeRule.id;
+const fixedPhysics=()=>page==='game'?gameMode==='multiplayer':settingsContext==='multiplayer';
+const shownPhysics=()=>fixedPhysics()?defaultPhysicsFor(physicsBottle()):page==='game'?classicPhysics():menuPhysics;
 function updatePhysicsUI(){
-  for(const name of ['stiffness','viscosity']){
-    const value=engine.physics[name];$(name).value=value;$(`${name}-value`).textContent=`${value}%`;
-    $(name).setAttribute('aria-valuetext',`${value}%, ${name==='stiffness'?(value<35?'soft':value>70?'firm':'medium'):(value<35?'free-flowing':value>70?'thick and slow':'moderate resistance')}`);
+  const allowed=physicsControlsAllowed(),lockedMatch=fixedPhysics();
+  const editable=allowed&&!lockedMatch,settings=shownPhysics();
+  const dialog=$('settings-dialog');
+  dialog.querySelector('.eyebrow').textContent=t(allowed?'TEST SITE · PHYSICS':'THE SAME SQUISH FOR EVERYONE');
+  $('settings-title').textContent=t(editable?'Find your kind of squish.':'A familiar little bounce.');
+  dialog.querySelector('.settings-intro').textContent=t(editable?(page==='game'?'Try a different size and feel. Your choices apply to Classic and Heated Lab in this browser.':'Preview this bottle’s settings.'):lockedMatch?'Multiplayer uses fixed settings for both players.':'Stiffness, viscosity and blob size are locked at the game defaults.');
+  $('physics-reset').classList.toggle('hidden',!editable);
+  dialog.querySelector('.settings-note').textContent=t(editable?(page==='game'?'Changes apply to this round. Restart or Start fresh restores official defaults.':'Preview only · new games use bottle defaults.'):lockedMatch?'Multiplayer uses fixed settings for both players.':`Fixed at 10% stiffness, 0% viscosity and ${defaultPhysicsFor(physicsBottle()).blobSize}% base size.`);
+  for(const name of ['stiffness','viscosity','blobSize']){
+    const value=settings[name];$(name).value=value;$(`${name}-value`).textContent=t(`${value}%`);
+    $(name).disabled=!editable;
+    $(name).setAttribute('aria-valuetext',t(`${value}%`));
   }
+  $('stiffness-description').textContent=t(editable?'Lower values make softer jelly. Higher values make firmer blobs.':'Fixed at 10% for soft, deformable jelly blobs.');
+  $('viscosity-description').textContent=t(editable?'Increase resistance to slow and thicken the movement.':'Fixed at 0% for free-flowing movement.');
+  $('blobSize-description').textContent=t(editable?'Choose 40–200% base size. Three Combine keeps its extra 20% size.':`Fixed at ${defaultPhysicsFor(physicsBottle()).blobSize}% base size. Three Combine keeps its extra 20% size.`);
 }
 function resetPreview(){
-  previewEngine=new Engine(345,'classic',activeRule.id);previewEngine.setPhysics(engine.physics);
-  previewEngine.blobs=[blob(5,125,engine.vessel.BOTTLE_FLOOR-178+previewEngine.radius(5)+8,150,70)];previewAccumulator=0;previewAge=0;
+  previewEngine=new Engine(345,physicsBottle(),physicsRule());previewEngine.setPhysics(shownPhysics());
+  previewEngine.blobs=[blob(5,125,previewEngine.vessel.BOTTLE_FLOOR-178+previewEngine.radius(5)+8,150,70)];previewAccumulator=0;previewAge=0;
 }
 $('settings').onclick=()=>{cancelAim();updatePhysicsUI();resetPreview();$('settings-dialog').showModal();};
+$('menu-settings').classList.toggle('hidden',!physicsControlsAllowed());
+$('menu-settings').onclick=$('settings').onclick;
+function changeTestPhysics(settings){
+  if(!physicsControlsAllowed()||fixedPhysics())return;
+  if(page!=='game'){menuPhysics=normalizePhysics(settings);updatePhysicsUI();resetPreview();return;}
+  testPhysics=normalizePhysics(settings);
+  const saved=writeTestPhysics(testPhysics);
+  if(gameMode==='classic'||gameMode==='heated-lab'){
+    cancelAim();engine.setPhysics(testPhysics);rackMotion.setPhysics(testPhysics,engine.mergeMode);updateHUD();
+  }
+  window.dispatchEvent(new CustomEvent(PHYSICS_CHANGE_EVENT,{detail:testPhysics}));
+  updatePhysicsUI();resetPreview();
+  if(!saved)toast('Settings work for this visit. Browser saving is unavailable.');
+}
+for(const name of ['stiffness','viscosity','blobSize']){
+  $(name).oninput=()=>changeTestPhysics({...shownPhysics(),[name]:Number($(name).value)});
+  $(name).onchange=()=>{if(page==='game')save();};
+}
+$('physics-reset').onclick=()=>{changeTestPhysics(defaultPhysicsFor(physicsBottle()));if(page==='game')save();};
+$('settings-dialog').addEventListener('close',()=>{if(page==='game')save();});
 $('preview-drop').onclick=resetPreview;
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.closest('dialog').close());
 document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('close',()=>{lastTime=performance.now();accumulator=0;}));
@@ -385,37 +502,19 @@ function renderEvolution(){
 $('evolution').replaceChildren();
 for(let level=0;level<=MAX_LEVEL;level++){
   const row=document.createElement('div');row.className='evolution-item';
-  const friend=document.createElement('span');friend.className='evolution-blob';friend.style.background=colors[level];friend.textContent=engine.value(level);if(engine.value(level)>=10000)friend.style.fontSize='7px';
-  const caption=document.createElement('span');caption.textContent=level===0?'a little hello':level===MAX_LEVEL?`${engine.value(MAX_LEVEL).toLocaleString()} · keep growing`:'↓';
+  const friend=document.createElement('span');friend.className='evolution-blob';friend.style.background=colors[level];friend.textContent=t(engine.value(level));if(engine.value(level)>=10000)friend.style.fontSize='7px';
+  const caption=document.createElement('span');caption.textContent=t(level===0?'a little hello':level===MAX_LEVEL?`${engine.value(MAX_LEVEL).toLocaleString()} · keep growing`:'↓');
   row.append(friend,caption);$('evolution').append(row);
 }
 }
 renderEvolution();
 
 function drawBlob(b,alpha=1,paint=ctx,glow=0){
-  const ctx=paint;
-  ctx.save();ctx.globalAlpha=alpha;
-  const r=b.renderRadius??engine.radius(b.level),points=b.nodes?b.nodes.map(p=>[p.x,p.y]):b.shape.map((offset,k)=>{const a=k/24*Math.PI*2;return [b.x+Math.cos(a)*r*(1+offset),b.y+Math.sin(a)*r*(1+offset)];});
-  ctx.beginPath();ctx.moveTo((points[23][0]+points[0][0])/2,(points[23][1]+points[0][1])/2);
-  points.forEach((p,k)=>{const next=points[(k+1)%24];ctx.quadraticCurveTo(p[0],p[1],(p[0]+next[0])/2,(p[1]+next[1])/2);});
-  ctx.closePath();
-  const gradient=ctx.createLinearGradient(b.x-r,b.y-r,b.x+r,b.y+r);gradient.addColorStop(0,colors[b.level]);gradient.addColorStop(1,colors[b.level]+'e8');
-  ctx.fillStyle=gradient;ctx.fill();ctx.strokeStyle='#30352e19';ctx.lineWidth=.8;ctx.stroke();
-  if(glow>0){ctx.fillStyle=`rgba(255,255,255,${(.42*glow).toFixed(3)})`;ctx.fill();}
-  // Faces and highlights deform with the membrane and never paint outside it.
-  ctx.clip();
-  ctx.fillStyle='#ffffff42';ctx.beginPath();ctx.ellipse(b.x-r*.33,b.y-r*.52,r*.22,r*.08,-.25,0,Math.PI*2);ctx.fill();
-  const bounds=b.bounds;
-  const faceX=bounds?Math.max(.55,Math.min(1.3,(bounds.maxX-bounds.minX)/(2*r))):1;
-  const faceY=bounds?Math.max(.55,Math.min(1.3,(bounds.maxY-bounds.minY)/(2*r))):1;
-  ctx.translate(b.x,b.y);ctx.scale(faceX,faceY);ctx.translate(-b.x,-b.y);
-  ctx.fillStyle='#384031';
-  for(const side of [-1,1]){ctx.beginPath();ctx.ellipse(b.x+side*r*.23,b.y-r*.12,Math.max(1.5,r*.055),Math.max(2,r*.07),0,0,Math.PI*2);ctx.fill();}
-  ctx.beginPath();ctx.moveTo(b.x-r*.1,b.y+r*.04);ctx.quadraticCurveTo(b.x,b.y+r*.17,b.x+r*.1,b.y+r*.04);ctx.strokeStyle='#384031';ctx.lineWidth=Math.max(1,r*.035);ctx.lineCap='round';ctx.stroke();
-  ctx.font=`700 ${Math.max(9,r*.38)}px Manrope, sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#384031cf';ctx.fillText(engine.value(b.level),b.x,b.y+r*.45);
-  ctx.restore();
+  const heated=engine.heatedLab&&labSim.heating&&!engine.over&&labSim.exposure.has(b);
+  drawBlobArt(paint,b,{alpha,radius:b.renderRadius??engine.radius(b.level),value:t(b.kind==='acid'?'H+':engine.value(b.level)),glow,heated});
 }
 const demo=[blob(3,55,388),blob(5,115,375),blob(4,185,382),blob(2,240,391),blob(1,282,393),blob(0,320,395),blob(2,75,348)];
+const labRenderer=createLabRenderer(drawBlob,reducedMotion);
 function prepareOuterCanvas(){
   const rect=canvas.getBoundingClientRect(),dpr=Math.min(2,devicePixelRatio||1);
   if(dragCanvas.width!==Math.round(innerWidth*dpr)||dragCanvas.height!==Math.round(innerHeight*dpr)){dragCanvas.width=Math.round(innerWidth*dpr);dragCanvas.height=Math.round(innerHeight*dpr);}
@@ -456,13 +555,18 @@ function drawRack(){
     const paint=outside?dragCtx:ctx;
     paint.save();paint.translate(item.x,item.y);paint.scale(item.scale,item.scale);
     if(item.squash?.amount){paint.rotate(item.squash.angle);paint.scale(1+item.squash.amount,1-item.squash.amount*.7);paint.rotate(-item.squash.angle);}
-    paint.translate(-item.body.x,-item.body.y);drawBlob(item.body,item.alpha,paint,item.glow??0);paint.restore();
+    paint.translate(-item.body.x,-item.body.y);
+    if(item.kind==='rotor'){paint.globalAlpha=item.alpha;drawStirBar(paint,item.body.x,item.body.y,0,item.power??1);if((item.power??1)>1){paint.fillStyle='#526f62';paint.font='700 8px sans-serif';paint.textAlign='center';paint.fillText(`${item.power}×`,item.body.x,item.body.y+16);}}else drawBlob(item.body,item.alpha,paint,item.glow??0);paint.restore();
     if(item.id===engine.selectedId){paint.strokeStyle='#cf725d99';paint.lineWidth=1;paint.setLineDash([2,3]);paint.beginPath();paint.ellipse(item.x,item.y,(bounds.maxX-bounds.minX)/2+4,(bounds.maxY-bounds.minY)/2+4,0,0,Math.PI*2);paint.stroke();paint.setLineDash([]);}
   }
   drawRackBursts();
   engine.rack.forEach(positionChoice);
-  ctx.textAlign='center';ctx.font='600 7px "DM Sans", sans-serif';ctx.fillStyle='#9da58e';ctx.fillText(rackMotion.busy?'PREPARING…':rackGesture?.mode==='charge'?`CHARGING · ${Math.round(power*100)}%`:(engine.rules.count===3?'LIFT UP · REARRANGE':'LIFT UP · MERGE OR REARRANGE'),180,12);
-  ctx.font='600 6px "DM Sans", sans-serif';ctx.fillText(rackGesture?.mode==='charge'?'RELEASE TO SHOOT · PULL BACK UP TO CANCEL':'PULL DOWN TO CHARGE A SHOT',180,101);
+  ctx.textAlign='center';ctx.font='600 7px "DM Sans", sans-serif';ctx.fillStyle='#9da58e';ctx.fillText(t(rackMotion.busy?'PREPARING…':rackGesture?.mode==='charge'?`CHARGING · ${Math.round(power*100)}%`:(engine.rules.count===3?'LIFT UP · REARRANGE':'LIFT UP · MERGE OR REARRANGE')),180,12);
+  const steaming=engine.heatedLab&&labSim.steam.length>0;
+  if(!steaming||rackGesture?.mode==='charge'){
+    ctx.font='600 6px "DM Sans", sans-serif';
+    ctx.fillText(t(rackGesture?.mode==='charge'?'RELEASE TO SHOOT · PULL BACK UP TO CANCEL':'PULL DOWN TO CHARGE A SHOT'),180,101);
+  }
 
 }
 function drawAimGuide(){
@@ -494,7 +598,8 @@ function draw(elapsed=1/60){
   ctx.beginPath();ctx.moveTo(engine.vessel.bottleLeftAt(engine.vessel.FILL_LINE)+10,engine.vessel.FILL_LINE);ctx.lineTo(WIDTH-engine.vessel.bottleLeftAt(engine.vessel.FILL_LINE)-10,engine.vessel.FILL_LINE);ctx.setLineDash([3,6]);ctx.lineWidth=1;
   ctx.strokeStyle=danger>0?'#cf725dd9':'#98a08566';ctx.stroke();ctx.setLineDash([]);
   ctx.font='600 7px "DM Sans", sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
-  ctx.fillStyle=danger>0?'#cf725d':'#9fa58e';ctx.fillText(danger>0?'MAKE A LITTLE ROOM':'A LITTLE ROOM TO GROW',WIDTH/2,engine.vessel.FILL_LINE+14);
+  ctx.fillStyle=danger>0?'#cf725d':'#9fa58e';ctx.fillText(t(danger>0?'MAKE A LITTLE ROOM':'A LITTLE ROOM TO GROW'),WIDTH/2,engine.vessel.FILL_LINE+14);
+  if(gameMode==='heated-lab')labRenderer.contents(ctx,labSim);
   for(const b of started?engine.blobs:engine.bottleId==='classic'?demo:[]){
     const box=b.bounds,outside=box&&(box.minX<0||box.maxX>WIDTH||box.minY<0||box.maxY>HEIGHT);
     const paint=outside?dragCtx:ctx;
@@ -508,10 +613,12 @@ function draw(elapsed=1/60){
   ctx.globalAlpha=1;
   ctx.globalAlpha=1;
   engine.vessel.drawBottleFront(ctx,engine.waterState);
+  if(gameMode==='heated-lab')labRenderer.items(ctx,labSim);
+  if(engine.heatedLab)drawHeatedEffects(ctx,labSim);
   if(started&&(!engine.over||!endedShown)){
     if((keyboardAiming||aimGesture)&&!aimCancelled)drawAimGuide();
     drawRack(elapsed);
-    if(engine.shots===0&&engine.bottleId==='classic'){ctx.font='500 10px "DM Sans", sans-serif';ctx.fillStyle='#99a08b';ctx.fillText(engine.bottleId==='classic'?'Pull a blob down, then release to shoot.':'Aim into a neck, then release to shoot.',WIDTH/2,HEIGHT*.61);ctx.fillText(engine.rules.count===3?'Lift it up to rearrange the ready row.':'Lift it up to merge or change its position.',WIDTH/2,HEIGHT*.61+17);}
+    if(engine.shots===0&&engine.bottleId==='classic'){ctx.font='500 10px "DM Sans", sans-serif';ctx.fillStyle='#99a08b';ctx.fillText(t(engine.bottleId==='classic'?'Pull a blob down, then release to shoot.':'Aim into a neck, then release to shoot.'),WIDTH/2,HEIGHT*.61);ctx.fillText(t(engine.rules.count===3?'Lift it up to rearrange the ready row.':'Lift it up to merge or change its position.'),WIDTH/2,HEIGHT*.61+17);}
   }
 }
 function resize(){
@@ -524,6 +631,7 @@ function fitJar(){
   const wrap=document.querySelector('.jar-wrap'),jar=$('jar');
   const width=Math.min(wrap.clientWidth,wrap.clientHeight*WIDTH/HEIGHT);
   jar.style.width=`${width}px`;jar.style.height=`${width*HEIGHT/WIDTH}px`;
+  if(engine.heatedLab)$('heated-console').style.setProperty('--plate-width',`${width}px`);
 }
 function drawPhysicsPreview(elapsed){
   if(!$('settings-dialog').open||!previewEngine)return;
@@ -533,7 +641,7 @@ function drawPhysicsPreview(elapsed){
   p.fillStyle='#535e3912';
   for(let x=14;x<360;x+=22)for(let y=12;y<180;y+=22){p.beginPath();p.arc(x,y,.8,0,Math.PI*2);p.fill();}
   p.strokeStyle='#bfc5b3';p.lineWidth=1;p.beginPath();p.moveTo(0,178);p.lineTo(360,178);p.stroke();
-  p.save();p.translate(0,178-engine.vessel.BOTTLE_FLOOR);for(const b of previewEngine.blobs)drawBlob(b,1,p);p.restore();
+  p.save();p.translate(0,178-previewEngine.vessel.BOTTLE_FLOOR);for(const b of previewEngine.blobs)drawBlobArt(p,b,{radius:previewEngine.radius(b.level),value:valueFor(b.level,previewEngine.mergeMode)});p.restore();
   if(previewAge>4)resetPreview();
 }
 new ResizeObserver(fitJar).observe(document.querySelector('.jar-wrap'));
@@ -543,30 +651,41 @@ function frame(now){
   if(playable()){
     accumulator+=elapsed;
     while(accumulator>=1/120){
-      const events=engine.step(1/120);accumulator-=1/120;
+      const events=gameMode==='heated-lab'?labSim.step(1/120):engine.step(1/120);accumulator-=1/120;
       for(const event of events){
         const b=event.blob;pop(b.level);
         if(!reducedMotion)for(let k=0;k<10;k++){const angle=k*Math.PI/5;particles.push({x:b.x,y:b.y,vx:Math.cos(angle)*90,vy:Math.sin(angle)*90-40,life:.6,level:b.level});}
         if(b.level>highestSeen){highestSeen=b.level;if(b.level===MAX_LEVEL)toast(`${engine.value(MAX_LEVEL).toLocaleString()}! A pocketful of possibility.`);}
       }
       if(events.length){best=Math.max(best,recordScore(engine));achievements.observe(engine,best);updateHUD();}
-      if(engine.over){if(engine.endReason==='spill'){cancelAim();updateHUD();save();}else finish();break;}
+      if(engine.over){if(spilledOutside()){cancelAim();updateHUD();save();}else finish();break;}
     }
     for(const p of particles){p.life-=elapsed;p.x+=p.vx*elapsed;p.y+=p.vy*elapsed;p.vy+=150*elapsed;}
     particles=particles.filter(p=>p.life>0).slice(-150);
     saveElapsed+=elapsed;if(saveElapsed>2){save();saveElapsed=0;}
   }else accumulator=0;
-  if(engine.over&&engine.endReason==='spill'&&!endedShown){engine.animateSpill(elapsed);spillReveal+=elapsed;if(spillReveal>=.7)finish();}
+  if(engine.over&&spilledOutside()&&!endedShown){
+    if(engine.endReason==='liquid-spill')labSim.animateLiquidSpill(elapsed);
+    else engine.animateSpill(elapsed);
+    spillReveal+=elapsed;
+    if(spillReveal>=.7)finish();
+  }
   const moving=rackMotion.busy;
   if(playable()){dragMotion.update(elapsed);rackMotion.setHeldPose({sx:1,sy:1,tilt:0});rackMotion.setPhysics(engine.physics,engine.mergeMode);rackMotion.update(elapsed);resolvePreparationContacts();
     for(const burst of rackMotion.takeMergeBursts())if(!reducedMotion)spawnRackBurst(burst);
     updateRackBursts(elapsed);
   }
   if(moving&&!rackMotion.busy)updateHUD();
+  if(gameMode==='heated-lab'){
+    if(engine.heatedLab)updateHeatedConsole();
+    const state=`${engine.score}:${engine.shots}:${labSim.dissolved}:${labSim.rotors.power}:${labSim.rotors.phase}:${labSim.projectiles.length}`;
+    if(state!==lastLabState){lastLabState=state;updateHUD();}
+  }
   if(playable()){
     if(fireGesture&&!fireGesture.manual){power=Math.min(1,(now-fireGesture.start)/1100);updateAimUI();}
     updateShootAvailability();
   }
+  mergePreviews.draw(now);
   drawPhysicsPreview(elapsed);
   if(page==='game')draw(elapsed);requestAnimationFrame(frame);
 }
@@ -579,8 +698,25 @@ function resetVisuals(){
   endedShown=false;spillReveal=0;highestSeen=engine.highestLevel;particles=[];rackRings=[];rackSparks=[];accumulator=0;aimAngle=0;
   rackMotion.setBottle(engine.bottleId);rackMotion.setPhysics(engine.physics,engine.mergeMode);rackMotion.reset(engine.rackOrder());
 }
+function startHeatedLabRound(id,{fresh=false}={}){
+  if(!isLabBottle(id))return;
+  cancelAim();if(gameMode==='classic'||gameMode==='heated-lab')save();
+  gameMode='heated-lab';activeRoom=null;currentMatchKey='';roomConnected=false;
+  const cached=labRounds.get(id);
+  const continuing=!fresh&&cached&&!cached.engine.over;
+  const physics=continuing?cached.engine.physics:resetRoundPhysics(id);
+  labSim=continuing?cached:new HeatedLabSimulation({bottleId:id});
+  labRounds.set(id,labSim);engine=labSim.engine;engine.setPhysics(physics);testPhysics={...physics};writeTestPhysics(testPhysics);
+  best=0;try{const n=Number(localStorage.getItem(labBestKey(id)));if(Number.isSafeInteger(n)&&n>=0)best=n;}catch{}
+  engine.labBest=best;achievements.setMode('two');started=true;paused=false;lastLabState='';
+  overlay.classList.add('hidden');resetVisuals();renderEvolution();updateHUD();save();unlockAudio();canvas.focus({preventScroll:true});
+}
 function abandonRound(){
   cancelAim();
+  if(gameMode==='heated-lab'){
+    save();labRounds.delete(engine.bottleId);labSim=null;gameMode='classic';best=0;restoreBottle(savedBottle());achievements.setMode(activeRule.id);
+    best=Math.max(best,recordScore(engine),achievements.profile.score);overlay.classList.add('hidden');resetVisuals();renderEvolution();updateHUD();return;
+  }
   if(gameMode==='multiplayer'){
     try{if(currentMatchKey)localStorage.removeItem(`squish-pocket-match:${currentMatchKey}`);}catch{}
     activeRoom=null;currentMatchKey='';shownResult='';gameMode='classic';
@@ -591,25 +727,27 @@ function abandonRound(){
   resetVisuals();save();updateHUD();
 }
 function enterClassic(id){
-  cancelAim();if(gameMode==='classic')save();gameMode='classic';activeRoom=null;currentMatchKey='';restoreBottle(id);
+  if(!bottleAvailable(id)){toast(bottleUnlockMessage(activeRule.id));return;}
+  cancelAim();if(gameMode==='classic'||gameMode==='heated-lab')save();if(gameMode==='heated-lab')best=0;gameMode='classic';labSim=null;activeRoom=null;currentMatchKey='';restoreBottle(id);achievements.setMode(activeRule.id);renderEvolution();
   best=Math.max(best,recordScore(engine),achievements.profile.score);resetVisuals();
   try{localStorage.setItem(selectedBottleKey(),id);}catch{}
   if(!started||engine.over)newGame();else resume();
   updateHUD();save();
   if(!recordEligible(engine))toast('Old saved pile · start a fresh round for the new Three Combine boards.');
+  else if(!flaskRoundEligible(achievements.profile,engine))toast(FLASK_CORRECTION_NOTICE);
 }
 function enterMatch(room,connected){
   const key=`${room.code}:${room.round}`;
   if(currentMatchKey!==key||gameMode!=='multiplayer'){
-    cancelAim();if(gameMode==='classic')save();gameMode='multiplayer';activeRoom=room;currentMatchKey=key;shownResult='';
-    engine=new Engine(room.seed,room.bottleId,room.mergeMode??'two');engine.setPhysics(playerPhysics());
+    cancelAim();if(gameMode==='classic'||gameMode==='heated-lab')save();if(gameMode==='heated-lab')best=0;gameMode='multiplayer';labSim=null;activeRoom=room;currentMatchKey=key;shownResult='';
+    engine=new Engine(room.seed,room.bottleId,room.mergeMode??'two');engine.setPhysics(defaultPhysicsFor(engine.bottleId));
     let restoredSave=false;
     try{
       const data=JSON.parse(localStorage.getItem(`squish-pocket-match:${key}`));
-      if(data?.round===room.round&&data.seed===room.seed){const restored=Engine.restore(data.engine);if(restored?.bottleId===room.bottleId&&restored.mergeMode===(room.mergeMode??'two')){engine=restored;engine.setPhysics(playerPhysics());restoredSave=true;}}
+      if(data?.round===room.round&&data.seed===room.seed){const restored=Engine.restore(data.engine);if(restored?.bottleId===room.bottleId&&restored.mergeMode===(room.mergeMode??'two')){engine=restored;engine.setPhysics(defaultPhysicsFor(engine.bottleId));restoredSave=true;}}
     }catch{}
     started=true;resetVisuals();
-    if(!restoredSave){rackMotion.reset([]);rackMotion.play(engine.rackEvents,engine.rackOrder());}
+    if(!restoredSave){stampFlaskRound(achievements.getProfile(engine.mergeMode),engine);rackMotion.reset([]);rackMotion.play(engine.rackEvents,engine.rackOrder());}
   }
   activeRoom=room;roomConnected=connected;paused=false;overlay.classList.add('hidden');
   if(room.players[room.you].status==='finished'||engine.over){
@@ -631,7 +769,7 @@ function updateMatch(room,connected){
 function switchMergeMode(mode){
   if(mode===activeRule.id)return {bottleId:engine.bottleId,profile:achievements.profile};
   save();cancelAim();
-  activeRule=ruleFor(mode);best=0;gameMode='classic';activeRoom=null;
+  activeRule=ruleFor(mode);best=0;gameMode='classic';labSim=null;activeRoom=null;
   currentMatchKey='';shownResult='';roomConnected=false;
   restoreBottle(savedBottle());
   achievements.setMode(activeRule.id);
@@ -641,16 +779,21 @@ function switchMergeMode(mode){
 }
 shell=createStartPage({
   initialBottle:engine.bottleId,profile:achievements.profile,cancelAim,showSavedState,switchMergeMode,
+  canChooseBottle:bottleAvailable,
+  nextBottleUnlock:mode=>nextBottleUnlock(achievements.getProfile(mode),mode),
+  selectBottle:(id,context)=>{settingsBottleId=id;settingsContext=context;menuPhysics=defaultPhysicsFor(id);},
   classicStatus:id=>{try{const data=JSON.parse(localStorage.getItem(saveKey(id)));return data?.started===true&&!data.engine?.over;}catch{return false;}},
+  heatedLabStatus:id=>{const round=labRounds.get(id);return !!round&&!round.engine.over;},
   onPage:next=>{page=next;dragCanvas.style.display=page==='game'?'':'none';},
   onShown:()=>{fitJar();resize();updateHUD();},
   suspend:()=>{cancelAim();paused=started;save();updateHUD();},
   abandonRound,
-  enterClassic,enterMatch,updateMatch,
+  enterClassic,enterHeatedLab:startHeatedLabRound,enterMatch,updateMatch,
   finishRound:()=>{if(gameMode==='multiplayer'&&!engine.over){engine.over=true;engine.endReason=null;finish();}},
   getProgress:room=>{
     if(gameMode!=='multiplayer'||!room||currentMatchKey!==`${room.code}:${room.round}`)return null;
     save();return {round:room.round,score:engine.score,shots:engine.shots,highestTile:engine.value(engine.highestLevel),done:engine.over,paused:paused||page!=='game',blobs:engine.blobs.slice(0,90).map(b=>({level:b.level,x:Math.round(b.x*10)/10,y:Math.round(b.y*10)/10}))};
   }
 });
-updateHUD();requestAnimationFrame(frame);
+onLanguageChange(()=>{cancelAim();updateHUD();renderEvolution();if($('settings-dialog').open){updatePhysicsUI();resetPreview();}if(!overlay.classList.contains('hidden')&&overlayCopy)showOverlay(overlayCopy);$('toast').textContent=t(lastToast);document.title=t('Squish Pocket — a little room to play');});
+mountLanguagePicker();updateHUD();requestAnimationFrame(frame);
